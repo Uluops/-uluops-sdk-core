@@ -84,7 +84,7 @@ export interface HttpClientConfig {
   loggerPrefix: string;
   /** Request timeout in ms */
   timeout?: number;
-  /** Max retry attempts */
+  /** Total attempts per request, not re-tries (default 3: one try plus up to two retries). Floored at 1. */
   retries?: number;
   /** Enable debug logging */
   debug?: boolean;
@@ -138,7 +138,7 @@ export interface RequestStreamOptions {
   headers?: Record<string, string>;
   /** Bypass the Authorization header for this request */
   skipAuth?: boolean;
-  /** Max retry attempts (overrides client default; retries only ever happen before headers) */
+  /** Total attempts for this request, floored at 1 (overrides the client default; retries only ever happen before headers) */
   retries?: number;
   /** Allow transient retry for non-GET methods (idempotent endpoints only) */
   retryMutations?: boolean;
@@ -1389,7 +1389,7 @@ export class HttpClient {
       }
     } catch (e) {
       if (e instanceof TypeError) {
-        throw new Error(`Invalid baseUrl: ${url}`);
+        throw new Error(`Invalid baseUrl: ${url} (expected an absolute URL such as https://api.uluops.ai/api/v1)`);
       }
       throw e;
     }

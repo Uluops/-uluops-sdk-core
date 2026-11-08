@@ -1,19 +1,29 @@
 /**
- * Canonical decision register normalization.
+ * Canonical decision register: the strings every UluOps layer classifies the same way.
  *
- * The system uses five decision vocabularies across its execution layers:
- * - Validators: PASS / WARN / FAIL
+ * The core register (`CORE_REGISTER`, below) holds the decision strings the execution
+ * layers emit:
+ * - Validators: PASS / WARN / FAIL (and APPROVED / PROCEED / BLOCKED)
  * - Executors:  COMPLETE / PARTIAL / FAILED
- * - Explorers:  EXPLORED (always positive — discovery, not gating)
+ * - Explorers:  EXPLORED (positive)
  * - Workflows:  SHIP / HOLD / BLOCK
- * - Phases:     passed / warned / blocked / skipped / aborted
+ * - Any agent:  INVALID, the reserved run-invalid string (below)
+ * Phase outcomes (passed / warned / blocked / skipped / aborted) are gate results, not
+ * decisions, and are not in the register: `classifyDecision('blocked')` is `neutral`.
  *
- * Additionally, cognitive lens agents (analysts, forecasters, explorers) define
- * custom vocabularies in their ADL definitions (e.g. HARMONIOUS/DISORDERED,
- * CLEAR/BEWITCHED). These are resolved dynamically from the definition's
- * `decisions.vocabulary` or `completion.vocabulary` fields via `DecisionVocabularyMap`.
+ * The register assigns categories; it does not decide what a category does at a gate.
+ * Each consumer's gate decides that: for example, whether a `positive` from an explorer
+ * counts toward `allGatesPassed`.
  *
- * Priority: pre-resolved category > vocabulary map > hardcoded core vocabularies > neutral.
+ * Cognitive lens agents (analysts, forecasters, explorers) also declare custom words in
+ * their ADL definitions (HARMONIOUS/DISORDERED, CLEAR/BEWITCHED). `buildVocabularyMap`
+ * turns a definition's `decisions.vocabulary` or `completion.vocabulary` into a
+ * `DecisionVocabularyMap` that `classifyDecision` consults first.
+ *
+ * Lookup order, per function:
+ * - `classifyDecision(decision, map?)`: the map, then the core register, then `neutral`.
+ * - `resolveDecisionCategory(result)`: the result's stamped `decisionCategory`, then the
+ *   core register over its `decision` (no map), then `neutral`.
  *
  * `invalid` (ADL S2b spec v0.3.16, OQ-47a–c, Alex 2026-11-07) is not a pole. It
  * is what a run reports when one of its own `run` auto-fails (a check on the
@@ -22,8 +32,10 @@
  * `INVALID`, in the core register, never in an agent vocabulary, because the
  * tracker classifies a saved decision by its string alone (ops-uluops-api
  * `services/run/mutations.ts`, OQ-2): a per-agent token would read neutral
- * there. Gates treat it as fail-closed; mapping it to `negative` instead was
- * rejected because a scored negative only caps a phase at `warned` and would
+ * there. A consumer's gate must treat it as fail-closed: `@uluops/core` and the
+ * tracker do from the releases that adopt this one, and a consumer that compares
+ * categories with `===` passes it until it adds the case. Mapping it to `negative`
+ * instead was rejected: a scored negative only caps a phase at `warned`, and it would
  * record a run fault as a verdict on the target.
  *
  * Lives in @uluops/sdk-core (moved from @uluops/core 2026-07-22, OQ-1b of the
@@ -32,12 +44,39 @@
  * AI-SDK dependency stack. @uluops/core re-exports it unchanged.
  */
 
+/**
+ * The category a decision string classifies as.
+ * - `positive`, `negative`, `conditional`: the verdict poles.
+ * - `invalid`: not a verdict. The run could not judge its target (one of its own checks
+ *   on its output or inputs failed and could not be corrected). Gates should fail
+ *   closed on it.
+ * - `neutral`: unknown to the register and to any vocabulary supplied, or no decision.
+ *
+ * Widened with `invalid` in 0.20.0. Exhaustive switches and `Record<DecisionCategory, …>`
+ * fail to compile until they handle it; `===` comparisons do not, so audit them.
+ */
 export type DecisionCategory = 'positive' | 'negative' | 'conditional' | 'neutral' | 'invalid';
 
 /**
- * Maps decision strings to categories. Built from agent definition vocabularies
- * so that custom decision values (HARMONIOUS, BEWITCHED, etc.) are classified
- * without hardcoding every agent's vocabulary into this module.
+ * The core register, the one table the classifier and the vocabulary guard both read.
+ * APPROVED/PROCEED/BLOCKED were added 2026-07-22 (issue 44a7a67c): genuine gate verdicts
+ * in the corpus that had read neutral, out of step with ops-api's interim register
+ * (save-run-decision-semantics spec v0.2.1, OQ-6a). INVALID was added 2026-11-07
+ * (OQ-47a). PARTIAL is `conditional`, not negative: partial completion is progress.
+ */
+const CORE_REGISTER: ReadonlyMap<string, DecisionCategory> = new Map<string, DecisionCategory>([
+  ['PASS', 'positive'], ['SHIP', 'positive'], ['COMPLETE', 'positive'], ['EXPLORED', 'positive'],
+  ['APPROVED', 'positive'], ['PROCEED', 'positive'],
+  ['FAIL', 'negative'], ['FAILED', 'negative'], ['BLOCK', 'negative'], ['BLOCKED', 'negative'],
+  ['WARN', 'conditional'], ['HOLD', 'conditional'], ['PARTIAL', 'conditional'],
+  ['INVALID', 'invalid'],
+]);
+
+/**
+ * Maps decision strings to categories, consulted by `classifyDecision` before the core
+ * register. Build one with `buildVocabularyMap`, which refuses entries that name a
+ * register string. A map you construct yourself is trusted as given: its entries take
+ * precedence over the register.
  */
 export type DecisionVocabularyMap = ReadonlyMap<string, DecisionCategory>;
 
@@ -45,8 +84,9 @@ export type DecisionVocabularyMap = ReadonlyMap<string, DecisionCategory>;
  * Classify a decision string into a canonical category.
  *
  * @param decision - The raw decision string from an agent result
- * @param vocabularyMap - Optional map built from the agent definition's vocabulary.
- *   When provided, checked before the hardcoded core vocabularies.
+ * @param vocabularyMap - Optional map, usually from `buildVocabularyMap`.
+ *   When provided, it is checked before the core register.
+ *   Matching is exact and case-sensitive: `'invalid'` is `neutral`.
  * @returns The canonical category: `'positive'`, `'negative'`, `'conditional'`, `'invalid'`, or `'neutral'`.
  * @example
  * ```typescript
@@ -72,29 +112,13 @@ export function classifyDecision(
     if (mapped) return mapped;
   }
 
-  // Core execution layer vocabularies (hardcoded — these are stable)
-  // PARTIAL is 'conditional' (not negative) — partial completion is progress,
-  // not failure. Downstream consumers can gate on decisionCategory if needed.
-  switch (decision) {
-    // APPROVED/PROCEED/BLOCKED added 2026-07-22 (issue 44a7a67c): genuine
-    // validator gate verdicts in the corpus (pre-implementation-architect
-    // emits APPROVED/PROCEED; gate agents emit BLOCKED). Previously neutral,
-    // which desynced from ops-api's interim gate register (save-run-decision-
-    // semantics spec v0.2.1, OQ-6a) and read real gate verdicts as non-gating.
-    case 'PASS': case 'SHIP': case 'COMPLETE': case 'EXPLORED':
-    case 'APPROVED': case 'PROCEED': return 'positive';
-    case 'FAIL': case 'FAILED': case 'BLOCK': case 'BLOCKED': return 'negative';
-    case 'WARN': case 'HOLD': case 'PARTIAL': return 'conditional';
-    // INVALID added 2026-11-07 (OQ-47a): the one reserved run-invalid string.
-    case 'INVALID': return 'invalid';
-    default: return 'neutral';
-  }
+  return CORE_REGISTER.get(decision) ?? 'neutral';
 }
 
 /**
  * Resolve the canonical category for any execution result.
  *
- * Priority (mirrors the module contract above): the result's pre-resolved
+ * Lookup order (see the module header): the result's pre-resolved
  * `decisionCategory` — stamped by AgentExecutor from the definition's vocabulary
  * and propagated through the wrap/aggregate sites — wins over re-classification,
  * because only the producing executor had the definition's vocabulary in hand.
@@ -106,7 +130,8 @@ export function classifyDecision(
  * @param result - Any result carrying `decision` and optionally `decisionCategory`;
  *   `undefined` (e.g. a thrown-error stage with no result) resolves to `'neutral'`.
  * @param onUnclassified - Called when a NON-EMPTY decision from an unstamped
- *   result resolves `'neutral'` — the mixed-version blind spot (issue 3e74bc69):
+ *   result resolves `'neutral'` (never for a register string such as `INVALID`, which
+ *   resolves `'invalid'`) — the mixed-version blind spot (issue 3e74bc69):
  *   a custom-vocabulary negative from a 0.29.x/hand-built producer is unknowable
  *   at the consuming gate and silently non-gates. Gate boundaries pass a logger
  *   warn here so the silence is at least loud; in-process 0.32.0+ producers
@@ -131,6 +156,17 @@ export function resolveDecisionCategory(
   return category;
 }
 
+/*
+ * The vocabulary guard. classifyDecision checks a supplied map before the core register,
+ * so without this guard a definition could declare e.g. `decisions.vocabulary.positive:
+ * "FAIL"` and have a literal FAIL classify (and be stamped, and propagate) as positive
+ * through every downstream gate (CWE-345; security-analyst F-1, ship cycle 0.30.0). The
+ * vocabulary slots exist to classify CUSTOM words (HARMONIOUS, BEWITCHED), never to
+ * reassign the register. Entries naming a register string, INVALID included (OQ-47a), are
+ * ignored; the register then classifies them, and a definition that redundantly declares
+ * an agreeing mapping (positive: 'PASS') loses nothing. The guard is this function's: a
+ * map built some other way and passed to classifyDecision is trusted as given.
+ */
 /**
  * Build a DecisionVocabularyMap from an agent definition's vocabulary fields.
  * Handles both validator (decisions.vocabulary) and executor (completion.vocabulary) shapes.
@@ -140,41 +176,21 @@ export function resolveDecisionCategory(
  *   complete→positive, failed→negative, partial→conditional.
  * @returns A {@link DecisionVocabularyMap} from decision string to category, or
  *   `undefined` if neither section is present or populated. Pass it as the second
- *   argument to {@link classifyDecision}.
+ *   argument to {@link classifyDecision}. An entry that names a core-register string
+ *   (`PASS`, `FAIL`, `INVALID`, …) is silently ignored, in any slot.
  * @example
  * ```typescript
  * const vocab = buildVocabularyMap(agentDefinition.agent);
  * classifyDecision('HARMONIOUS', vocab); // resolves via the agent's custom vocabulary
  * ```
  */
-/**
- * Core-register decision strings that vocabulary maps may not remap.
- *
- * classifyDecision checks the vocabulary map before the core register, so
- * without this guard a definition could declare e.g.
- * `decisions.vocabulary.positive: "FAIL"` and have a literal FAIL classify —
- * and be stamped, and propagate — as positive through every downstream gate
- * (CWE-345; security-analyst F-1, ship cycle 0.30.0). The vocabulary mechanism
- * exists to classify CUSTOM decision words (HARMONIOUS, BEWITCHED), never to
- * reassign the stable core register. Entries targeting these strings are
- * ignored; the core register then classifies them correctly, and definitions
- * that redundantly declare an agreeing mapping (positive: 'PASS') lose nothing.
- */
-const CORE_REGISTER_DECISIONS: ReadonlySet<string> = new Set([
-  'PASS', 'SHIP', 'COMPLETE', 'EXPLORED', 'APPROVED', 'PROCEED',
-  'FAIL', 'FAILED', 'BLOCK', 'BLOCKED',
-  'WARN', 'HOLD', 'PARTIAL',
-  // OQ-47a: no vocabulary may claim the run-invalid string, in any slot.
-  'INVALID',
-]);
-
 export function buildVocabularyMap(definition: {
   decisions?: { vocabulary?: { positive?: string; negative?: string; conditional?: string | null } };
   completion?: { vocabulary?: { complete?: string; partial?: string; failed?: string } };
 }): DecisionVocabularyMap | undefined {
   const map = new Map<string, DecisionCategory>();
   const set = (term: string | null | undefined, category: DecisionCategory) => {
-    if (term && !CORE_REGISTER_DECISIONS.has(term)) map.set(term, category);
+    if (term && !CORE_REGISTER.has(term)) map.set(term, category);
   };
 
   // Validator vocabulary: positive/negative/conditional

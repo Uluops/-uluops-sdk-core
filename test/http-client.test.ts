@@ -1064,6 +1064,8 @@ describe('validateBaseUrl', () => {
 
   it('should reject invalid URLs', () => {
     expect(() => makeClient({ baseUrl: 'not-a-url' })).toThrow(/Invalid baseUrl/);
+    // The message names the expected form, not only the bad value.
+    expect(() => makeClient({ baseUrl: 'not-a-url' })).toThrow(/expected an absolute URL/);
   });
 
   it('should validate authBaseUrl separately', () => {

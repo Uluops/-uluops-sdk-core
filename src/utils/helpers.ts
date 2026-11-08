@@ -16,7 +16,9 @@ export function sleep(ms: number): Promise<void> {
  *   Must be inferrable from `fn` — callers should not need to specify it explicitly.
  * @param fn - Async function to retry on failure
  * @param options - Retry configuration
- * @param options.maxRetries - Maximum number of attempts (default: 3)
+ * @param options.maxRetries - Total number of attempts, not re-tries (default: 3). Floored at 1:
+ *   `0` makes one attempt, as `HttpClient`'s `retries` does. Before 0.20.0, `0` never called
+ *   `fn` and rejected with `undefined`.
  * @param options.baseDelayMs - Initial delay in ms, doubled each retry (default: 1000)
  * @param options.maxDelayMs - Cap on backoff delay in ms (default: 30000)
  * @param options.shouldRetry - Predicate to decide if an error is retryable (default: always retry)
@@ -39,14 +41,17 @@ export async function retry<T>(
   } = options;
 
   let lastError: unknown;
+  // An attempt count, floored at one, like HttpClient's `retries` (maxAttempts = max(1, retries)).
+  // Without the floor, `maxRetries: 0` skipped the loop and rejected with `undefined`.
+  const maxAttempts = Math.max(1, maxRetries);
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await fn();
     } catch (error) {
       lastError = error;
 
-      if (attempt === maxRetries || !shouldRetry(error)) {
+      if (attempt === maxAttempts || !shouldRetry(error)) {
         throw error;
       }
 

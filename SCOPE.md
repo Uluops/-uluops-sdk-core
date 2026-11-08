@@ -13,6 +13,7 @@ Shared infrastructure for UluOps SDKs. Every UluOps SDK (`@uluops/ops-sdk`, `@ul
 - **Sanitization** (`sanitizeForDisplay`, `sanitizeForLog`, `sanitizeString`): three-layer redaction covering structured objects, log arguments, and free-form strings.
 - **Content-addressing** (`computeHash`, `computePromptHash`, `verifyHash`, `verifyPromptHash`): the single canonical hash implementation shared across UluOps. registry-api computes and stores hash/prompt_hash at publish time; @uluops/core verifies caller-pinned hashes at resolve time. Parity is by construction — both sides import from hash.ts rather than reimplementing. YAML source and rendered prompts use distinct, non-interchangeable rules.
 - **Utilities**: sleep, retry, UUID validation, rate limit header parsing, query parameter conversion.
+- **Decision register** (`@uluops/sdk-core/decisions`): the one table that maps a decision string to a category (`positive`, `negative`, `conditional`, `invalid`, `neutral`), and the guard that stops an agent vocabulary from claiming a register string. `@uluops/core` gates on it and ops-api infers `allGatesPassed` from it; what a category does at a gate is each consumer's rule. Moved here from `@uluops/core` 2026-07-22 so ops-api could use it without core's AI-SDK stack.
 
 ### Security Perimeter
 
@@ -61,7 +62,7 @@ Downstream SDKs should never duplicate core infrastructure. If a pattern is need
 
 ## Supply Chain Posture
 
-sdk-core sits upstream of four direct consumer packages (`@uluops/ops-sdk`, `@uluops/registry-sdk`, `@uluops/core`, `@uluops/registry-mcp`), so a poisoned publish auto-propagates on next `npm install` for any consumer using a caret range. The posture below is the minimum baseline; full CI-only publishing is deferred until a break-glass design exists (see security audit run #16).
+sdk-core sits upstream of five direct consumers (`@uluops/ops-sdk`, `@uluops/registry-sdk`, `@uluops/core`, `@uluops/registry-mcp`, and the `ops-uluops-api` service, which imports the decision register), so a poisoned publish auto-propagates on next `npm install` for any consumer using a caret range. The posture below is the minimum baseline; full CI-only publishing is deferred until a break-glass design exists (see security audit run #16).
 
 ### Producer-side (this package)
 

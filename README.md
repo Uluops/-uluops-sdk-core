@@ -9,9 +9,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-20.3+-green.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue.svg)](https://www.typescriptlang.org/)
 
-Shared infrastructure for UluOps SDKs. Provides HTTP client, authentication strategies, error hierarchy, configuration loaders, and utility functions used by [`@uluops/ops-sdk`](https://www.npmjs.com/package/@uluops/ops-sdk) and [`@uluops/registry-sdk`](https://www.npmjs.com/package/@uluops/registry-sdk).
-
-**Current version: 0.19.0**
+Shared infrastructure for UluOps SDKs. Provides HTTP client, authentication strategies, error hierarchy, configuration loaders, utility functions, and the decision-classification register used by [`@uluops/ops-sdk`](https://www.npmjs.com/package/@uluops/ops-sdk) and [`@uluops/registry-sdk`](https://www.npmjs.com/package/@uluops/registry-sdk).
 
 ## Quick Start
 
@@ -69,6 +67,7 @@ const result = await client.get<MyType>('/endpoint');
 ```typescript
 import { NotFoundError, RateLimitError, isSdkApiError } from '@uluops/sdk-core/errors';
 
+// `client` is the HttpClient from the snippet above.
 try {
   await client.get('/missing-resource');
 } catch (error) {
@@ -92,9 +91,12 @@ try {
   - [Authentication](#authentication)
   - [Errors](#errors)
   - [Configuration](#configuration)
+  - [Security Events](#security-events)
   - [Utilities](#utilities)
+  - [Decision Classification](#decision-classification)
 - [Package Exports](#package-exports)
 - [Extending for Your SDK](#extending-for-your-sdk)
+- [Per-response organization context (v0.18.0+)](#per-response-organization-context-v0180)
 - [License](#license)
 
 ## Overview
@@ -106,6 +108,7 @@ This package extracts the shared infrastructure that was duplicated across `@ulu
 - **Error Hierarchy**: 11 typed error classes mapped to HTTP status codes, plus type guard functions
 - **Configuration**: Credential chain loader (constructor > env vars > .env files > stored credentials)
 - **Utilities**: Logger with sensitive data redaction (object-level and string-level), retry with exponential backoff, rate limit header parsing
+- **Decision classification** (`@uluops/sdk-core/decisions`): the shared register that maps an agent's decision string to a category (`positive`, `negative`, `conditional`, `invalid`, `neutral`). [Details](#decision-classification)
 
 ## Prerequisites
 
@@ -264,9 +267,10 @@ if (info) {
 
 The client automatically retries on transient errors (502, 503, 504, 429) and network failures (DNS, connection reset, ECONNREFUSED) with exponential backoff and jitter:
 
-- **GET requests**: Always retried (up to `retries` attempts)
+- **`retries` counts attempts, not re-tries**: it is the total number of attempts, with a floor of one. `retries: 3` (the default) is one try plus up to two retries; `retries: 0` and `retries: 1` both make exactly one attempt
+- **GET requests**: Retried on transient errors, up to `retries` attempts
 - **Mutations (POST/PUT/DELETE)**: Only retried when `retryMutations: true`
-- **Network errors**: Always retried (transient by nature)
+- **Network errors**: Retried under the same rule. A GET is retried; a mutation is retried only with `retryMutations: true`. `isRetryable()` on a `NetworkError` is always `true`; whether the client retries also depends on the method
 - **Backoff**: Exponential with jitter (base: 1s, max: 30s)
 - **`retries: 0`**: Makes exactly one attempt (no retries) and surfaces the real typed error (e.g. `NetworkError`) — it does **not** skip the request
 - **401 handling**: Automatic token refresh with deduplication (one refresh at a time). A 401 with no configured credentials throws a `UnauthorizedError` explaining how to set them; a 401 with credentials present preserves the server's reason and appends guidance that the credential may be expired, revoked, or invalid
@@ -390,9 +394,9 @@ For HTTP 400, 422 and 429, the typed subclasses retain the server's cause `code`
 | `UnprocessableError` | 422 | Valid syntax but invalid semantics |
 | `RateLimitError` | 429 | Too many requests (`retryAfter` property) |
 | `ServiceUnavailableError` | 502, 503, 504 | Server temporarily down (`retryAfter` property; server `details` kept) |
-| `NetworkError` | 0 | DNS failure, connection refused (auto-retried) |
+| `NetworkError` | 0 | DNS failure, connection refused (retryable: retried for GETs, and for mutations with `retryMutations`) |
 | `RedirectError` | 0 | Configured origin returned a 3xx the SDK refuses to follow (**not** retried) |
-| `TimeoutError` | 0 | Request exceeded timeout |
+| `TimeoutError` | -1 | Request exceeded timeout. `statusCode` is a sentinel, not an HTTP status: test with `instanceof TimeoutError` or `code`, not `statusCode === 0` |
 
 #### Error Factory
 
@@ -658,14 +662,52 @@ verifyPromptHash(renderedPrompt, expectedPromptHash); // boolean
 > produced the registry's stored hashes. Bumping it can change normalization and
 > is guarded by golden fixtures captured from real published definitions.
 
+### Decision Classification
+
+`@uluops/sdk-core/decisions` is the shared register that maps an agent's decision string to a category. `@uluops/core` gates on it, and the UluOps tracker (ops-api) uses it to infer `allGatesPassed`. It is **subpath-only**: the root `@uluops/sdk-core` entry does not re-export it.
+
+```typescript
+import { classifyDecision, resolveDecisionCategory, buildVocabularyMap, type DecisionCategory } from '@uluops/sdk-core/decisions';
+
+classifyDecision('PASS');     // 'positive'
+classifyDecision('FAIL');     // 'negative'
+classifyDecision('WARN');     // 'conditional'
+classifyDecision('INVALID');  // 'invalid', since 0.20.0
+classifyDecision('MAYBE');    // 'neutral' (not in the register)
+
+// An agent's own vocabulary classifies its custom words.
+const vocab = buildVocabularyMap({ decisions: { vocabulary: { positive: 'SOUND', negative: 'UNSOUND' } } });
+classifyDecision('UNSOUND', vocab); // 'negative'
+
+// On a result, prefer the category its producer stamped.
+resolveDecisionCategory({ decision: 'UNSOUND', decisionCategory: 'negative' }); // 'negative'
+```
+
+| Category | Register strings | Meaning |
+|---|---|---|
+| `positive` | `PASS` `SHIP` `COMPLETE` `EXPLORED` `APPROVED` `PROCEED` | a passing verdict |
+| `negative` | `FAIL` `FAILED` `BLOCK` `BLOCKED` | a failing verdict |
+| `conditional` | `WARN` `HOLD` `PARTIAL` | a qualified verdict |
+| `invalid` | `INVALID` | **not a verdict**: the run could not judge its target, because one of its own checks on its output or inputs failed and could not be corrected |
+| `neutral` | anything else, or no decision | unknown to the register |
+
+How the register is applied:
+- **Matching is exact.** `classifyDecision('invalid')` and `classifyDecision(' INVALID')` are `neutral`. Callers that read decisions from free text, such as `@uluops/core`'s verdict reader, extract and upper-case a token first.
+- **Register strings are reserved.** `buildVocabularyMap` silently drops a vocabulary entry that names a register string, `INVALID` included, in any slot. A definition therefore cannot relabel `FAIL` as a pass, or claim `INVALID`. The guard lives in `buildVocabularyMap`. A map you build yourself and pass to `classifyDecision` takes precedence over the register.
+- **Gating is the consumer's rule.** The register assigns categories; each gate decides what a category does. `@uluops/core` and the tracker fail closed on `invalid` from the releases that adopt 0.20.0. Each treats `positive` as passing, and that includes `EXPLORED`.
+
+> **Migrating to 0.20.0.** `DecisionCategory` gained `'invalid'`. A `Record<DecisionCategory, …>` or an exhaustive `switch` stops compiling, which shows you each site to update. Code that compares with `===` (`category === 'negative'`) compiles unchanged and treats `invalid` as "none of the above". At a gate, that means a run-invalid result passes. Audit every such comparison, and decide explicitly what `invalid` does there.
+
 ## Package Exports
 
 | Export Path | Contents |
 |------------|----------|
-| `@uluops/sdk-core` | Everything (HttpClient, errors, config, utils) |
+| `@uluops/sdk-core` | HttpClient, errors, config, utils, `parseResponseContext`/`attachResponseContext`. Not the decision register: import it from `/decisions` |
 | `@uluops/sdk-core/http` | `HttpClient` (incl. `requestStream`/`getStream`), `RequestStreamOptions`, `ApiKeyAuth`, `JwtSessionAuth`, `createAuthStrategy`, `SecurityEvent` types |
 | `@uluops/sdk-core/errors` | `SdkApiError` + all error subclasses, `createErrorFromStatus`, type guards |
 | `@uluops/sdk-core/config` | `loadCredentials`, `loadConfig`, constants, `EnvVarConfig` |
+| `@uluops/sdk-core/config/constants` | Shared constants without the loaders: `SDK_CORE_VERSION`, timeout, retry and backoff defaults, API key prefix and length, `CONFIG_PATHS` |
+| `@uluops/sdk-core/decisions` | `classifyDecision`, `resolveDecisionCategory`, `buildVocabularyMap`, `DecisionCategory`, `DecisionVocabularyMap` ([Decision Classification](#decision-classification)) |
 | `@uluops/sdk-core/utils` | `createLogger`, `redactSensitive`, `sanitizeString`, `sleep`, `retry`, `toQuery`, `computeHash`, `computePromptHash`, `verifyHash`, `verifyPromptHash` |
 
 ## Extending for Your SDK
@@ -786,6 +828,11 @@ Existing calls still return `T`. Context contains `version: 1`, `orgSlug`, and
 `source` (`bound-key`, `request`, or `personal-default`), parsed from the response's
 three `X-UluOps-*` headers. It is independent of the organization requested by the
 client and is not a new authorization credential.
+
+To read the same context from a `Response` you fetched yourself, call
+`parseResponseContext(response.headers)`, which returns `ResponseContext | null`.
+`attachResponseContext(error, context)` sets `responseContext` on an SDK error;
+the client uses it on HTTP and parse errors. Both are exported from the root entry.
 
 Metadata belongs to that response; concurrent calls never share a last-response
 slot. Missing, partial, unsupported-version or malformed headers yield `null`

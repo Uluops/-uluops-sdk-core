@@ -52,6 +52,15 @@ describe('retry()', () => {
     expect(fn).toHaveBeenCalledTimes(3);
   });
 
+  it('maxRetries: 0 makes one attempt (floored like HttpClient retries), and rejects with the real error', async () => {
+    const ok = vi.fn().mockResolvedValue('ok');
+    await expect(retry(ok, { maxRetries: 0 })).resolves.toBe('ok');
+    expect(ok).toHaveBeenCalledTimes(1);
+    const bad = vi.fn().mockRejectedValue(new Error('boom'));
+    await expect(retry(bad, { maxRetries: 0, baseDelayMs: 1 })).rejects.toThrow('boom');
+    expect(bad).toHaveBeenCalledTimes(1);
+  });
+
   it('should throw after maxRetries exhausted', async () => {
     const fn = vi.fn().mockRejectedValue(new Error('always fail'));
     await expect(retry(fn, { maxRetries: 2, baseDelayMs: 1 })).rejects.toThrow('always fail');

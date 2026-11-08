@@ -2,15 +2,45 @@
 
 All notable changes to `@uluops/sdk-core` will be documented in this file.
 
-## [0.20.0] — 2026-11-07
+## [Unreleased]
+
+## [0.20.0] — 2026-11-08
 
 ### Added
 
-- **A fifth decision category, `invalid`, and one reserved register string, `INVALID`** (ADL S2b spec v0.3.16, OQ-47a–c, ruled 2026-11-07). `classifyDecision('INVALID')` returns `'invalid'`. An agent writes `INVALID` when one of its own `run` auto-fails, a check on the run's output or inputs rather than on the target, cannot be corrected. The run could not judge, so it gives no verdict on the target. `INVALID` joins the core-register guard, so no `decisions.vocabulary` or `completion.vocabulary` slot can claim it. Why one string in the register and not a per-agent token: the tracker classifies a saved decision by its string alone, with no per-agent map, so a per-agent token would read neutral there. Why not `negative`: a scored negative only caps a workflow phase at `warned`, and it would record a fault in the run as a verdict on the target.
+- **A fifth decision category, `invalid`, with one reserved register string, `INVALID`** (ADL S2b spec v0.3.16, OQ-47a–c, ruled 2026-11-07). `classifyDecision('INVALID')` returns `'invalid'`. An agent writes `INVALID` when one of its own `run` auto-fails, a check on the run's output or inputs rather than on the target, fails and cannot be corrected. The run could not judge, so it states no verdict on the target. `buildVocabularyMap` ignores `INVALID` in every `decisions.vocabulary` and `completion.vocabulary` slot, as it does every register string, so no definition can claim it.
+  - *Why one string in the register and not a per-agent token:* the tracker classifies a saved decision by its string alone, with no per-agent map, so a per-agent token would read neutral there.
+  - *Why not `negative`:* a scored negative only caps a workflow phase at `warned`, and it would record a fault in the run as a verdict on the target.
+- **README: a Decision Classification section and a `/decisions` row in Package Exports.** The subpath has shipped since 0.16.0 and the README never mentioned it. The section covers the five categories, exact matching, the vocabulary guard and the 0.20.0 migration. It also documents `parseResponseContext`/`attachResponseContext` and `@uluops/sdk-core/config/constants`.
 
 ### Changed
 
-- **`DecisionCategory` is widened to `'positive' | 'negative' | 'conditional' | 'neutral' | 'invalid'`.** This breaks consumers at compile time: a `Record<DecisionCategory, …>` or an exhaustive `switch` stops compiling, which is intended, because every gate must decide what `invalid` does. A consumer that compares categories with `===` compiles unchanged and treats `invalid` as "none of the above". At a gate, that means a run-invalid result passes, so read each comparison site before taking this version. `@uluops/core` gates treat it as fail-closed from the release that adopts this one. `decisionCategory` does not cross the tracker wire. The tracker sees only the string `INVALID`, which an older sdk-core classifies `neutral`.
+- **`DecisionCategory` is widened to `'positive' | 'negative' | 'conditional' | 'neutral' | 'invalid'`.** `decisionCategory` does not cross the tracker wire: the tracker sees only the string `INVALID`, which an older sdk-core classifies `neutral`. `@uluops/core` gates fail closed on `invalid` from the release that adopts this one.
+- **The core register is one table** (`CORE_REGISTER`). Both the classifier and the vocabulary guard read it. Before, the classifier used a `switch` and the guard a separate `Set`, which agreed only because nobody had edited one without the other. No string changes category.
+- **Module and type documentation rewritten.**
+  - The header now lists what the register holds (phase outcomes are not in it) and gives the lookup order per function.
+  - `buildVocabularyMap`'s doc block now sits on the function. It had been attached to the constant above it, so IDE hovers showed nothing.
+  - The guard is documented as `buildVocabularyMap`'s: a map you build yourself is trusted as given.
+  - `DecisionCategory` has its own doc.
+  - The claim that "gates treat it as fail-closed" now says each consumer's gate must, and names the ones that do.
+
+### Migration
+
+- A `Record<DecisionCategory, …>` or an exhaustive `switch` stops compiling, which is intended: each such site must decide what `invalid` does.
+- **A category comparison with `===` compiles unchanged and treats `invalid` as "none of the above".** At a gate, that means a run-invalid result passes. Audit each such site before taking this version.
+
+### Fixed
+
+- **`retry(fn, { maxRetries: 0 })` makes one attempt.** Before, the loop never ran: `fn` was never called and the promise rejected with `undefined`. `maxRetries` is an attempt count floored at 1, as `HttpClient`'s `retries` already was. Any other value behaves as before.
+- **`Invalid baseUrl` errors name the expected form** (`… (expected an absolute URL such as https://api.uluops.ai/api/v1)`). A consumer matching the message exactly will see the longer text; `/Invalid baseUrl/` still matches.
+- **README corrections:**
+  - `retries` counts attempts, not re-tries: `retries: 3` is one try plus up to two retries, and `0` and `1` behave the same.
+  - A `NetworkError` is retried for GETs, and for mutations only with `retryMutations` (it said "always retried").
+  - `TimeoutError.statusCode` is `-1`, a sentinel (it said `0`).
+  - The root entry does not re-export the decision register (it said "Everything").
+  - The stale "Current version: 0.19.0" line is removed; the npm badge shows the version.
+  - The error-handling quick start names where `client` comes from.
+- **SCOPE.md** lists the decision register among the package's responsibilities, and `ops-uluops-api` among its direct consumers.
 
 ## [0.19.0] — 2026-10-03
 
