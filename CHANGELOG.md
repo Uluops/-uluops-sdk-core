@@ -2,6 +2,16 @@
 
 All notable changes to `@uluops/sdk-core` will be documented in this file.
 
+## [0.20.0] — 2026-11-07
+
+### Added
+
+- **A fifth decision category, `invalid`, and one reserved register string, `INVALID`** (ADL S2b spec v0.3.16, OQ-47a–c, ruled 2026-11-07). `classifyDecision('INVALID')` returns `'invalid'`. An agent writes `INVALID` when one of its own `run` auto-fails, a check on the run's output or inputs rather than on the target, cannot be corrected. The run could not judge, so it gives no verdict on the target. `INVALID` joins the core-register guard, so no `decisions.vocabulary` or `completion.vocabulary` slot can claim it. Why one string in the register and not a per-agent token: the tracker classifies a saved decision by its string alone, with no per-agent map, so a per-agent token would read neutral there. Why not `negative`: a scored negative only caps a workflow phase at `warned`, and it would record a fault in the run as a verdict on the target.
+
+### Changed
+
+- **`DecisionCategory` is widened to `'positive' | 'negative' | 'conditional' | 'neutral' | 'invalid'`.** This breaks consumers at compile time: a `Record<DecisionCategory, …>` or an exhaustive `switch` stops compiling, which is intended, because every gate must decide what `invalid` does. A consumer that compares categories with `===` compiles unchanged and treats `invalid` as "none of the above". At a gate, that means a run-invalid result passes, so read each comparison site before taking this version. `@uluops/core` gates treat it as fail-closed from the release that adopts this one. `decisionCategory` does not cross the tracker wire. The tracker sees only the string `INVALID`, which an older sdk-core classifies `neutral`.
+
 ## [0.19.0] — 2026-10-03
 
 ### Changed

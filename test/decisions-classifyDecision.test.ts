@@ -17,6 +17,7 @@ describe('classifyDecision', () => {
       ['PARTIAL', 'conditional'],
       ['WARN', 'conditional'],
       ['HOLD', 'conditional'],
+      ['INVALID', 'invalid'],
     ] as const)('classifies %s as %s', (decision, expected) => {
       expect(classifyDecision(decision)).toBe(expected);
     });
@@ -201,6 +202,28 @@ describe('buildVocabularyMap', () => {
       expect(map).toBeUndefined();
       expect(classifyDecision('BLOCKED', map)).toBe('negative');
       expect(classifyDecision('APPROVED', map)).toBe('positive');
+    });
+
+    it('no vocabulary slot can claim INVALID (OQ-47a: one reserved run-invalid string)', () => {
+      for (const slot of ['positive', 'negative', 'conditional'] as const) {
+        const map = buildVocabularyMap({ decisions: { vocabulary: { [slot]: 'INVALID' } } });
+        expect(map).toBeUndefined();
+        expect(classifyDecision('INVALID', map)).toBe('invalid');
+      }
+      for (const slot of ['complete', 'partial', 'failed'] as const) {
+        const map = buildVocabularyMap({ completion: { vocabulary: { [slot]: 'INVALID' } } });
+        expect(map).toBeUndefined();
+      }
+    });
+
+    it('INVALID is case-exact: a lower-case or suffixed token is not the reserved string', () => {
+      expect(classifyDecision('invalid')).toBe('neutral');
+      expect(classifyDecision('DETECTION_INVALID')).toBe('neutral');
+    });
+
+    it('a stamped invalid category survives resolveDecisionCategory', () => {
+      expect(resolveDecisionCategory({ decision: 'INVALID', decisionCategory: 'invalid' })).toBe('invalid');
+      expect(resolveDecisionCategory({ decision: 'INVALID' })).toBe('invalid');
     });
 
     it('keeps custom terms while dropping core-register collisions from the same vocabulary', () => {

@@ -15,13 +15,24 @@
  *
  * Priority: pre-resolved category > vocabulary map > hardcoded core vocabularies > neutral.
  *
+ * `invalid` (ADL S2b spec v0.3.16, OQ-47a–c, Alex 2026-11-07) is not a pole. It
+ * is what a run reports when one of its own `run` auto-fails (a check on the
+ * run's output or inputs, not on the target) cannot be corrected: the run could
+ * not judge, so it states no verdict on the target. It has exactly one string,
+ * `INVALID`, in the core register, never in an agent vocabulary, because the
+ * tracker classifies a saved decision by its string alone (ops-uluops-api
+ * `services/run/mutations.ts`, OQ-2): a per-agent token would read neutral
+ * there. Gates treat it as fail-closed; mapping it to `negative` instead was
+ * rejected because a scored negative only caps a phase at `warned` and would
+ * record a run fault as a verdict on the target.
+ *
  * Lives in @uluops/sdk-core (moved from @uluops/core 2026-07-22, OQ-1b of the
  * save-run-decision-semantics spec): the module is pure and dependency-free,
  * and consumers like ops-uluops-api need the register without @uluops/core's
  * AI-SDK dependency stack. @uluops/core re-exports it unchanged.
  */
 
-export type DecisionCategory = 'positive' | 'negative' | 'conditional' | 'neutral';
+export type DecisionCategory = 'positive' | 'negative' | 'conditional' | 'neutral' | 'invalid';
 
 /**
  * Maps decision strings to categories. Built from agent definition vocabularies
@@ -36,12 +47,13 @@ export type DecisionVocabularyMap = ReadonlyMap<string, DecisionCategory>;
  * @param decision - The raw decision string from an agent result
  * @param vocabularyMap - Optional map built from the agent definition's vocabulary.
  *   When provided, checked before the hardcoded core vocabularies.
- * @returns The canonical category: `'positive'`, `'negative'`, `'conditional'`, or `'neutral'`.
+ * @returns The canonical category: `'positive'`, `'negative'`, `'conditional'`, `'invalid'`, or `'neutral'`.
  * @example
  * ```typescript
  * classifyDecision('PASS');        // 'positive'
  * classifyDecision('FAIL');        // 'negative'
  * classifyDecision('WARN');        // 'conditional'
+ * classifyDecision('INVALID');     // 'invalid' — the run could not judge (OQ-47)
  *
  * // Custom agent vocabulary:
  * const vocab = buildVocabularyMap(agentDefinition);
@@ -73,6 +85,8 @@ export function classifyDecision(
     case 'APPROVED': case 'PROCEED': return 'positive';
     case 'FAIL': case 'FAILED': case 'BLOCK': case 'BLOCKED': return 'negative';
     case 'WARN': case 'HOLD': case 'PARTIAL': return 'conditional';
+    // INVALID added 2026-11-07 (OQ-47a): the one reserved run-invalid string.
+    case 'INVALID': return 'invalid';
     default: return 'neutral';
   }
 }
@@ -150,6 +164,8 @@ const CORE_REGISTER_DECISIONS: ReadonlySet<string> = new Set([
   'PASS', 'SHIP', 'COMPLETE', 'EXPLORED', 'APPROVED', 'PROCEED',
   'FAIL', 'FAILED', 'BLOCK', 'BLOCKED',
   'WARN', 'HOLD', 'PARTIAL',
+  // OQ-47a: no vocabulary may claim the run-invalid string, in any slot.
+  'INVALID',
 ]);
 
 export function buildVocabularyMap(definition: {
