@@ -96,6 +96,7 @@ try {
   - [Security Events](#security-events)
   - [Utilities](#utilities)
   - [Decision Classification](#decision-classification)
+  - [Artifact Declarations](#artifact-declarations)
 - [Package Exports](#package-exports)
 - [Extending for Your SDK](#extending-for-your-sdk)
 - [Per-response organization context (v0.18.0+)](#per-response-organization-context-v0180)
@@ -110,6 +111,7 @@ This package extracts the shared infrastructure that was duplicated across `@ulu
 - **Error Hierarchy**: 11 typed error classes mapped to HTTP status codes, plus type guard functions
 - **Configuration**: Credential chain loader (constructor > env vars > .env files > stored credentials)
 - **Utilities**: Logger with sensitive data redaction (object-level and string-level), retry with exponential backoff, rate limit header parsing
+- **Artifact declarations** (`@uluops/sdk-core/artifacts`, Node only, v0.21.0+): the canonical `repo`, repo-relative `path`, spawn `hash` and `revisionOf` every tracker writer sends with a run. [Details](#artifact-declarations)
 - **Decision classification** (`@uluops/sdk-core/decisions`): the shared register that maps an agent's decision string to a category (`positive`, `negative`, `conditional`, `invalid`, `neutral`). [Details](#decision-classification)
 
 ## Prerequisites
@@ -700,6 +702,41 @@ How the register is applied:
 
 > **Migrating to 0.20.0.** `DecisionCategory` gained `'invalid'`. A `Record<DecisionCategory, …>` or an exhaustive `switch` stops compiling, which shows you each site to update. Code that compares with `===` (`category === 'negative'`) compiles unchanged and treats `invalid` as "none of the above". At a gate, that means a run-invalid result passes. Audit every such comparison, and decide explicitly what `invalid` does there.
 
+### Artifact Declarations
+
+`@uluops/sdk-core/artifacts` (v0.21.0+) builds the artifact object the tracker stores with a run: what an agent instance reviewed, and at which revision. Every writer (`@uluops/ops-sdk`, `@uluops/core`, `ulu artifact describe`) uses these functions, so no writer computes its own `repo` or `hash`. The tracker validates every canonical form and refuses a non-canonical one with a 400; it never rewrites it.
+
+It is **Node only** and **subpath-only**: it shells out to `git` (any version with `rev-parse --path-format`, git ≥ 2.31) and reads the filesystem, so the root entry does not re-export it. Without `git` on `PATH`, every target is treated as outside git (`local:` repos). Its types are type-only and safe in a browser.
+
+```typescript
+import { describeArtifact } from '@uluops/sdk-core/artifacts';
+
+// Call it before the agent starts: the hash is the revision at spawn.
+const artifact = await describeArtifact({ target: 'specs/drafts/x-spec-v0_4_3.md', kind: 'spec' });
+// { kind: 'spec', kindSource: 'caller', repo: 'github.com/uluops/uluops-specifications',
+//   path: 'specs/drafts/x-spec-v0_4_3.md', hash: 'sha256:…',
+//   revisionOf: 'specs/drafts/x-spec-v0_4_2.md', revisionOfSource: 'convention', role: 'primary' }
+```
+
+| Field | Rule |
+|---|---|
+| `repo` | The `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed. Every clone and worktree of one remote gives the same value. In git without a remote: `local:<sha256>` of the main checkout's real path, shared by its worktrees. Outside git: `local:<sha256>` of the directory holding the target. A registry definition: `registry:<host>` (`describeRegistryArtifact`). |
+| `path` | Relative to the checkout or worktree root, `/`-separated, NFC. The root itself is `.` (a whole-checkout review, hashed as `tree:`; needs ops-api 4d4b150a or later, which a server before it refuses with a 400). A registry definition: `<type>/<name>@<version>`. |
+| `hash` | A file: `sha256:` of its bytes. A directory: `tree:`, the sha256 of a manifest of `path NUL sha256 NUL` per regular file, sorted by UTF-8 bytes, skipping symlinks and `.git`, `node_modules` and `dist` at any depth. A registry definition: `sha256:` of the stored YAML bytes, raw (not `computeHash`, which normalizes). |
+| `hashError` | Set instead of `hash` when the target is missing, unreadable, or a directory over 100,000 files. `describeArtifact` does not throw for these. |
+| `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. |
+
+Errors you can catch, all from `@uluops/sdk-core/artifacts`:
+- `ArtifactDescribeError`: a caller error `describeArtifact` cannot represent (missing `target`, a `kind` outside `ARTIFACT_KINDS`, a `revisionOf` outside the repo or at its root).
+- `RepoCanonicalizationError`: the `origin` remote has no `host/owner/name` reading. The message names the repository and redacts any credentials in the URL (`https://***@…`).
+- `ArtifactHashError`: raised inside `hashTree` (over `TREE_MAX_FILES`); `describeArtifact` turns it into `hashError` instead of throwing.
+
+The lower-level functions take explicit roots: `hashTree(root, dir)` hashes `dir` with paths relative to `root` (from `locateRepo(target, isDirectory)`), `hashFile(file)` and `hashBytes(bytes)` hash content only, and `REPO_ROOT_PATH` is `'.'`.
+
+Limitations, stated rather than resolved:
+- A remote with a subgroup (`host/group/sub/name`) keeps only its first and last segments, because the tracker's form is three segments. Two such projects with the same group and name would share a `repo`.
+- The `tree:` ignore list is fixed. `.gitignore` is not read, so untracked output under another name (`coverage/`) changes a directory's hash.
+
 ## Package Exports
 
 | Export Path | Contents |
@@ -710,6 +747,7 @@ How the register is applied:
 | `@uluops/sdk-core/config` | `loadCredentials`, `loadConfig`, constants, `EnvVarConfig` |
 | `@uluops/sdk-core/config/constants` | Shared constants without the loaders: `SDK_CORE_VERSION`, timeout, retry and backoff defaults, API key prefix and length, `CONFIG_PATHS` |
 | `@uluops/sdk-core/decisions` | `classifyDecision`, `resolveDecisionCategory`, `buildVocabularyMap`, `DecisionCategory`, `DecisionVocabularyMap` ([Decision Classification](#decision-classification)) |
+| `@uluops/sdk-core/artifacts` | Node only. `describeArtifact`, `describeRegistryArtifact`, `locateRepo`, `canonicalRemote`, `redactRemote`, `registryRepo`, `localRepo`, `hashFile`, `hashTree(root, dir)`, `hashBytes`, `conventionPredecessor`, `ARTIFACT_KINDS`, `REPO_ROOT_PATH`, `TREE_MAX_FILES`, `TREE_IGNORED_NAMES`, the errors `ArtifactDescribeError`, `RepoCanonicalizationError`, `ArtifactHashError`, and the wire types `ArtifactDeclaration`, `ArtifactRead`, `ArtifactKind`, `StageRole`, `RunPurpose` ([Artifact Declarations](#artifact-declarations)) |
 | `@uluops/sdk-core/utils` | `createLogger`, `redactSensitive`, `sanitizeString`, `sleep`, `retry`, `toQuery`, `computeHash`, `computePromptHash`, `verifyHash`, `verifyPromptHash` |
 
 ## Extending for Your SDK

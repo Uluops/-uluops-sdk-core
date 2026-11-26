@@ -4,6 +4,21 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-11-26
+
+### Added
+
+- **`@uluops/sdk-core/artifacts`: the shared artifact-declaration functions** (effectiveness-analytics spec v0.4.3 §4.2, D28, D44, D57; checklist P3-2). The tracker (ops-api, migration 106) now stores what each run's agent instances reviewed: a canonical `repo`, a repo-relative `path`, the `hash` at spawn and an optional `revisionOf`. It refuses a non-canonical value with a 400 and never rewrites one, so every writer must compute the same value. These functions are that single implementation; `@uluops/ops-sdk`, `@uluops/core` and `ulu artifact describe` import them.
+  - `describeArtifact({ target, kind })` returns the whole declaration. A target it cannot hash (missing, unreadable, a directory over 100,000 files) gets `hash: null` and a `hashError`, which the tracker accepts; it does not throw.
+  - `describeRegistryArtifact` covers a registry definition version: `registry:<host>`, `<type>/<name>@<version>`, sha256 of the raw YAML. This hash is not `computeHash`, which normalizes YAML for the registry's content address.
+  - `locateRepo` / `canonicalRemote`: every remote spelling (ssh, scp-like, https with credentials, `.git` or not) and every clone and worktree of one remote give one `host/owner/name`. Without a remote, worktrees share one `local:` value.
+  - `hashTree`: the `tree:` manifest hash, whose serialization is locked by a golden test because it is a stored contract.
+  - `conventionPredecessor`: the D14 versioned-filename convention for `revisionOf`.
+  - A target that is the repository root gets `path: '.'` (D65), hashed as a `tree:` over the whole checkout. **ops-api accepts `.` from 4d4b150a**: against an older server the save is a 400.
+  - The wire types (`ArtifactDeclaration`, `ArtifactRead`, `StageRole`, `RunPurpose`, …), type-only.
+- **Errors are safe to log and say what to send.** A remote with embedded credentials (`https://user:token@…`) is redacted in every error (`redactRemote`, exported), and the message names the repository and the expected remote forms. `describeArtifact` and `describeRegistryArtifact` check their required options and `kind` at runtime (JavaScript callers, values from flags or config) and throw `ArtifactDescribeError` naming the option and the valid kinds, instead of a Node `TypeError` or a declaration the tracker would refuse. *(Found by the pre-publish dx-validator run, tracker `-uluops-sdk-core` run #4.)*
+- **Node only, subpath only.** It imports `node:child_process` and `node:fs`, so the root entry does not re-export it, and browser bundles of the root (uluops-docs) are unaffected.
+
 ## [0.20.0] — 2026-11-08
 
 ### Added
