@@ -16,8 +16,8 @@
  * the repository root gets `path: '.'` (D65; needs ops-api 4d4b150a or later).
  */
 
-import { stat } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { ArtifactHashError, hashBytes, hashFile, hashTree, REPO_ROOT_PATH, toRepoPath } from './hash.js';
 import { locateRepo, registryRepo, type RepoLocation } from './repo.js';
@@ -56,6 +56,25 @@ function reason(err: unknown): string {
   return `target could not be hashed at spawn: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
 }
 
+/**
+ * The target's real path. `locateRepo` returns a realpath'd root, so a target reached
+ * through a symlink (macOS `/tmp` and `/var`, a symlinked checkout) must be resolved the
+ * same way, or it reads as outside its own repository. 0.21.0 did not, and refused every
+ * such target. A target missing at spawn resolves through its parent.
+ */
+async function realTarget(p: string): Promise<string> {
+  const abs = isAbsolute(p) ? p : resolve(p);
+  try {
+    return await realpath(abs);
+  } catch {
+    try {
+      return join(await realpath(dirname(abs)), basename(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+
 function requireKind(kind: unknown): void {
   if (typeof kind !== 'string' || !(ARTIFACT_KINDS as readonly string[]).includes(kind)) {
     throw new ArtifactDescribeError(`kind must be one of ${ARTIFACT_KINDS.join(', ')} (got ${kind === undefined ? 'nothing' : `'${String(kind)}'`})`);
@@ -72,7 +91,7 @@ export async function describeArtifact(opts: DescribeArtifactOptions): Promise<A
   // config file) would otherwise get a raw Node TypeError, or a declaration the tracker 400s later.
   requireString(opts?.target, 'target');
   requireKind(opts.kind);
-  const abs = isAbsolute(opts.target) ? opts.target : resolve(opts.target);
+  const abs = await realTarget(opts.target);
   let kindOfTarget: 'file' | 'directory' | 'missing' = 'missing';
   let statError: unknown = null;
   try {
@@ -111,7 +130,7 @@ export async function describeArtifact(opts: DescribeArtifactOptions): Promise<A
       revisionOfSource = 'convention';
     }
   } else if (link !== null) {
-    const predAbs = isAbsolute(link) ? link : resolve(link);
+    const predAbs = await realTarget(link);
     const rel = toRepoPath(loc.root, predAbs);
     if (rel.startsWith('../')) {
       throw new ArtifactDescribeError(`revisionOf '${predAbs}' is not inside the target's repository '${loc.root}': a predecessor lives in the same repo`);

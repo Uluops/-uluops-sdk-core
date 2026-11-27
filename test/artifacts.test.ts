@@ -261,6 +261,35 @@ describe('describeArtifact', () => {
   });
 });
 
+describe('a target reached through a symlink (0.21.1)', () => {
+  // The suite's own base is realpath'd (beforeAll), which is why no test here ever reached
+  // a target through a symlink, and 0.21.0 shipped refusing every such target. On macOS
+  // that is everything under /tmp and /var, and any symlinked checkout.
+  it('declares the same artifact through a symlinked path as through the real one', async () => {
+    const repo = newRepo('linked', 'git@github.com:u/linked.git');
+    const link = join(base, 'linked-alias');
+    symlinkSync(repo, link);
+    const real = await describeArtifact({ target: join(repo, 'specs', 'drafts', 'a.md'), kind: 'spec' });
+    const viaLink = await describeArtifact({ target: join(link, 'specs', 'drafts', 'a.md'), kind: 'spec' });
+    expect(viaLink).toEqual(real);
+    expect(await describeArtifact({ target: join(link, 'specs'), kind: 'spec' })).toEqual(await describeArtifact({ target: join(repo, 'specs'), kind: 'spec' }));
+    expect((await describeArtifact({ target: link, kind: 'code' })).path).toBe('.');
+    const b = await describeArtifact({ target: join(link, 'specs', 'drafts', 'b.md'), kind: 'spec', revisionOf: join(link, 'specs', 'drafts', 'a.md') });
+    expect(b.revisionOf).toBe('specs/drafts/a.md');
+  });
+
+  it('outside git, and for a target missing at spawn', async () => {
+    const dir = join(base, 'plain-linked');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'notes.md'), 'n');
+    const link = join(base, 'plain-linked-alias');
+    symlinkSync(dir, link);
+    expect(await describeArtifact({ target: join(link, 'notes.md'), kind: 'docs' })).toEqual(await describeArtifact({ target: join(dir, 'notes.md'), kind: 'docs' }));
+    const gone = await describeArtifact({ target: join(link, 'gone.md'), kind: 'docs' });
+    expect([gone.path, gone.hash, gone.hashError]).toEqual(['gone.md', null, 'target does not exist at spawn']);
+  });
+});
+
 describe('input validation for JavaScript callers', () => {
   it('names a missing target, a missing or invalid kind, and missing registry fields', async () => {
     await expect(describeArtifact({} as never)).rejects.toThrow(/target is required/);

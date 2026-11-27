@@ -4,6 +4,14 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.21.1] — 2026-11-27
+
+### Fixed
+
+- **`describeArtifact` refused every target reached through a symlink.** `locateRepo` returns the repository root as a real path, but the target was used unresolved, so a symlinked path (on macOS, everything under `/tmp` and `/var`; anywhere, a symlinked checkout) read as outside its own repository and threw `ArtifactDescribeError: target '…' is not inside its repository root '…'`. The target, and a predecessor passed as `revisionOf`, are now resolved to real paths first; a target missing at spawn resolves through its parent directory. **What a 0.21.0 caller saw:** `ulu artifact describe` failed with that error, and `@uluops/core` 0.60.0, which drops an artifact it cannot declare rather than the run, saved such runs with no artifact (counted in A5). Declarations of real, unsymlinked paths are unchanged, byte for byte.
+  - *Why the tests missed it:* the suite realpaths its own temp directory, so no test reached a target through a symlink. Two tests now do (git and non-git, file, directory, root, missing target, caller `revisionOf`); both fail against 0.21.0.
+  - *Found by:* agent-metrics' P4-4 tests (effectiveness-analytics checklist), whose temp directories under `/var/folders` are reached through `/var → /private/var`.
+
 ## [0.21.0] — 2026-11-26
 
 ### Added
