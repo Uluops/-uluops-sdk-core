@@ -179,6 +179,12 @@ export interface DescribeRegistryArtifactOptions {
   name: string;
   /** The definition version, e.g. `1.2.0`. */
   version: string;
+  /**
+   * The same definition's previous published version (D78), e.g. `1.1.0`. The declaration then carries
+   * `revisionOf: orgs/<org>/definitions/<type>/<name>@<previousVersion>` with `revisionOfSource: 'caller'`.
+   * Omit it for a definition's first version. The writer looks it up; this function does not.
+   */
+  previousVersion?: string;
   /** The stored YAML, as stored: hashed raw, not normalized (not `computeHash`). */
   yaml: string | Uint8Array;
   /** Defaults to `definition`. */
@@ -208,15 +214,18 @@ function requireSegment(value: string, name: string): string {
 /**
  * The declaration for a registry definition version (D57 as amended by D71, D72): `registry:<host>`,
  * path `orgs/<org>/definitions/<type>/<name>@<version>`, and the sha256 of the stored YAML bytes.
- * The org makes the path unique, because the registry is unique per org. In production,
- * `https://registry.uluops.ai/<path>` is the definition's page.
+ * The org makes the path unique, because the registry is unique per org. `<host>` is an identity (D72);
+ * in production `https://registry.uluops.ai/<path>` also happens to be the definition's page. With
+ * `previousVersion`, the declaration links to that version as its `revisionOf` (D78), so successive
+ * versions of one definition form one revision chain.
  *
  * @param opts `org`, `type`, `name`, `version` and `yaml` are required; `host` defaults to
- *   `resolveRegistryHost()`.
+ *   `resolveRegistryHost()`; `previousVersion` is optional.
  * @returns The declaration, `kind: 'definition'` and `kindSource: 'harness'` unless given.
  * @throws ArtifactDescribeError for a missing field, a field that is not one path segment, an `org`
- *   that is not a slug, an unknown `kind`, `yaml` that is not a string or bytes, or a host with no
- *   host part (the message names `host` or `ULUOPS_REGISTRY_HOST`, whichever supplied it).
+ *   that is not a slug, an unknown `kind`, `yaml` that is not a string or bytes, a `previousVersion`
+ *   equal to `version`, or a host with no host part (the message names `host` or
+ *   `ULUOPS_REGISTRY_HOST`, whichever supplied it).
  * @example
  * describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', yaml });
  * // { kind: 'definition', kindSource: 'harness', repo: 'registry:registry.uluops.ai',
@@ -234,6 +243,14 @@ export function describeRegistryArtifact(opts: DescribeRegistryArtifactOptions):
   const type = requireSegment(opts.type, 'type');
   const name = requireSegment(opts.name, 'name');
   const version = requireSegment(opts.version, 'version');
+  let previous: string | null = null;
+  if (opts.previousVersion !== undefined) {
+    requireString(opts.previousVersion, 'previousVersion');
+    previous = requireSegment(opts.previousVersion, 'previousVersion');
+    if (previous === version) {
+      throw new ArtifactDescribeError(`previousVersion '${previous}' equals version; a version is not its own predecessor`);
+    }
+  }
   if (UUID.test(org) || !ORG_SLUG.test(org)) {
     throw new ArtifactDescribeError(`org '${org}' is not an org slug (lower-case letters, digits and hyphens, e.g. 'ulu-labs'); pass the slug, not the org id`);
   }
@@ -252,6 +269,9 @@ export function describeRegistryArtifact(opts: DescribeRegistryArtifactOptions):
     repo,
     path: `orgs/${org}/definitions/${type}/${name}@${version}`,
     hash: hashBytes(opts.yaml),
+    ...(previous !== null
+      ? { revisionOf: `orgs/${org}/definitions/${type}/${name}@${previous}`, revisionOfSource: 'caller' as const }
+      : {}),
     role: opts.role ?? 'primary',
   };
 }

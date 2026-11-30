@@ -646,20 +646,22 @@ const artifact = await describeArtifact({ target: 'specs/drafts/x-spec-v0_4_3.md
 //   path: 'specs/drafts/x-spec-v0_4_3.md', hash: 'sha256:…',
 //   revisionOf: 'specs/drafts/x-spec-v0_4_2.md', revisionOfSource: 'convention', role: 'primary' }
 
-// A registry definition version: no git, no filesystem. Hash the YAML exactly as stored.
+// A registry definition version: no git, no filesystem. Hash the YAML exactly as stored, and name the
+// previous published version, if any, so successive versions form one revision chain.
 const storedYaml = await readFile('dogen-explorer.agent.yaml', 'utf8'); // or the registry's stored column
-const def = describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', yaml: storedYaml });
+const def = describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', previousVersion: '1.1.0', yaml: storedYaml });
 // { kind: 'definition', kindSource: 'harness', repo: 'registry:registry.uluops.ai',
-//   path: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.2.0', hash: 'sha256:…', role: 'primary' }
+//   path: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.2.0', hash: 'sha256:…',
+//   revisionOf: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.1.0', revisionOfSource: 'caller', role: 'primary' }
 ```
 
 | Field | Rule |
 |---|---|
-| `repo` | **A checkout:** the `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed, so every clone and worktree of one remote gives the same value. In git without a remote, `local:<sha256>` of the main checkout's real path, shared by its worktrees; outside git, `local:<sha256>` of the directory holding the target. **A registry definition:** `registry:<host>`. The host is `registry.uluops.ai`, or `ULUOPS_REGISTRY_HOST` when it is set and not blank. A blank value falls back to the default, and `resolveRegistryHost()` reads it. Unlike a git remote, the host keeps its port (`localhost:3002`); a scheme, userinfo or path is dropped, whether it came from the variable or from the `host` option. |
+| `repo` | **A checkout:** the `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed, so every clone and worktree of one remote gives the same value. In git without a remote, `local:<sha256>` of the main checkout's real path, shared by its worktrees; outside git, `local:<sha256>` of the directory holding the target. **A registry definition:** `registry:<host>`, where `<host>` names the registry instance: an identity, not a locator. It is `registry.uluops.ai`, or `ULUOPS_REGISTRY_HOST` (any stable name for a local or staging registry) when it is set and not blank. A blank value falls back to the default, and `resolveRegistryHost()` reads it. Unlike a git remote, the host keeps its port (`localhost:3002`); a scheme, userinfo or path is dropped, whether it came from the variable or from the `host` option. |
 | `path` | **A checkout:** relative to the checkout or worktree root, `/`-separated, NFC, after resolving symlinks (a target reached through a symlink declares the same artifact as its real path). The root itself is `.`, hashed as `tree:`. **A registry definition:** the org URL path `orgs/<org>/definitions/<type>/<name>@<version>`. `org` is the slug (`ulu-labs`), never the org id. The org is required because the registry is unique per org, and in production `https://registry.uluops.ai/<path>` is the definition's page. |
 | `hash` | A file: `sha256:` of its bytes. A directory: `tree:`, the sha256 of a manifest of `path NUL sha256 NUL` per regular file, sorted by UTF-8 bytes, skipping symlinks and `.git`, `node_modules` and `dist` at any depth. A registry definition: `sha256:` of the stored YAML bytes, raw. This is not `computeHash`, which normalizes and is also written `sha256:`, so never compare the two. |
 | `hashError` | Set instead of `hash` when the target is missing, unreadable, or a directory over 100,000 files. |
-| `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. Registry artifacts carry none. |
+| `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. A registry definition links to the same definition's previous published version when you pass `previousVersion` (`revisionOf: orgs/<org>/definitions/<type>/<name>@<previous>`). |
 
 Errors you can catch, all from `@uluops/sdk-core/artifacts`:
 - `ArtifactDescribeError`, for a caller error:

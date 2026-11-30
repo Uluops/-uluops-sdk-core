@@ -400,6 +400,22 @@ describe('describeRegistryArtifact', () => {
     expect(describeRegistryArtifact({ ...base, org: 'test-org-2' }).path).toBe('orgs/test-org-2/definitions/agent/docker-validator@3.1.0');
   });
 
+  it('links to the previous version as revisionOf (D78), and omits it for a first version', () => {
+    const a = describeRegistryArtifact({ ...base, previousVersion: '3.0.2' });
+    expect(a.revisionOf).toBe('orgs/ulu-labs/definitions/agent/docker-validator@3.0.2');
+    expect(a.revisionOfSource).toBe('caller');
+    expect(serverPathOk(a.revisionOf!)).toBe(true);
+    const first = describeRegistryArtifact(base);
+    expect('revisionOf' in first).toBe(false);
+    expect('revisionOfSource' in first).toBe(false);
+  });
+
+  it('refuses a previousVersion equal to version, blank, or not one segment', () => {
+    expect(() => describeRegistryArtifact({ ...base, previousVersion: '3.1.0' })).toThrow(/not its own predecessor/);
+    expect(() => describeRegistryArtifact({ ...base, previousVersion: '  ' })).toThrow(/previousVersion is required/);
+    expect(() => describeRegistryArtifact({ ...base, previousVersion: '1.0.0/x' })).toThrow(/not a single path segment/);
+  });
+
   it('refuses a segment that would change the path shape', () => {
     for (const [k, v] of [['org', 'a/b'], ['name', '..'], ['type', 'agent\\x'], ['version', ' 1.0.0'], ['org', '.'], ['name', 'a@b'], ['version', '1.0.0@x']] as const) {
       expect(() => describeRegistryArtifact({ ...base, [k]: v }), `${k}=${JSON.stringify(v)}`).toThrow(/not a single path segment/);

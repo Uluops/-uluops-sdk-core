@@ -4,6 +4,20 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-11-30
+
+### Added
+
+- **`describeRegistryArtifact` takes `previousVersion`** (effectiveness-analytics D78). With it, the declaration carries `revisionOf: orgs/<org>/definitions/<type>/<name>@<previousVersion>` and `revisionOfSource: 'caller'`, so successive versions of one definition form one revision chain. This is the registry counterpart of the versioned-filename convention (D14). The writer looks the version up; this function does not. A `previousVersion` equal to `version`, blank, or not one path segment throws `ArtifactDescribeError`. Without it, nothing changes: no `revisionOf`.
+
+### Changed
+
+- **`<host>` is documented as an identity, not a locator** (D72 as amended). It names one registry instance, the same for every writer; that `registry.uluops.ai` is also the production page host is a convenience nothing relies on. `ULUOPS_REGISTRY_HOST` may be any stable name for a local or staging registry. Docs and TSDoc only; behaviour is unchanged.
+
+### Fixed
+
+- **`resolveRegistryHost` had two stacked doc comments**, so its description never reached the editor hover. They are now one.
+
 ## [0.22.0] — 2026-11-30
 
 ### Added

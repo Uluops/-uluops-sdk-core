@@ -1,6 +1,6 @@
 {
   "name": "@uluops/sdk-core",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Shared infrastructure for UluOps SDKs: HTTP client, auth, errors, config, the canonical content-addressing (hash parity) implementation, the decision register, and the artifact-declaration builders every tracker writer uses",
   "type": "module",
   "main": "dist/index.js",

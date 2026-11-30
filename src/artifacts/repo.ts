@@ -81,8 +81,9 @@ export function localRepo(realRoot: string): string {
 }
 
 /**
- * The registry host a `registry:<host>` repo names when no override is set (effectiveness-analytics D72):
- * the host of the definition URLs the registry serves (`https://registry.uluops.ai/orgs/...`).
+ * The registry instance a `registry:<host>` repo names when no override is set (effectiveness-analytics
+ * D72). `<host>` is an identity, not a locator: it names one registry, the same for every writer. In
+ * production it is also the host of the registry's pages, which nothing relies on.
  */
 export const DEFAULT_REGISTRY_HOST = 'registry.uluops.ai';
 
@@ -90,13 +91,12 @@ export const DEFAULT_REGISTRY_HOST = 'registry.uluops.ai';
 export const REGISTRY_HOST_ENV = 'ULUOPS_REGISTRY_HOST';
 
 /**
- * The registry host every writer uses (D72): `ULUOPS_REGISTRY_HOST` when set and non-blank, else
- * `registry.uluops.ai`. The override exists for a local or staging registry, so its artifacts name
- * the registry they came from. Two writers must never override to different values for the same
- * registry: the host is part of the artifact's identity, and a second value splits one definition
+ * The registry instance name every writer uses (D72): `ULUOPS_REGISTRY_HOST` when set and non-blank,
+ * else `registry.uluops.ai`. The override names a local or staging registry with any stable name, so
+ * its artifacts say which registry they came from. Two writers must never use different values for the
+ * same registry: the name is part of the artifact's identity, and a second value splits one definition
  * version into two artifacts.
- */
-/**
+ *
  * @param env The environment to read; defaults to `process.env` (pass one in tests).
  * @returns The trimmed override, or {@link DEFAULT_REGISTRY_HOST}. The value is not validated here:
  *   `registryRepo` normalizes it exactly as it does an explicit `host` (scheme, userinfo and path
