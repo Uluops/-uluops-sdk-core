@@ -4,6 +4,33 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-11-30
+
+### Changed
+
+- **Breaking: `describeRegistryArtifact` takes `org` and returns the definition's org URL path**
+  (effectiveness-analytics spec D71, Alex 2026-11-30). The path was `<type>/<name>@<version>`
+  and is now `orgs/<org>/definitions/<type>/<name>@<version>`, so `https://<host>/<path>` is the
+  definition's page. `org` is required.
+  - *Why:* the registry is unique per org, and the old path named none. Two orgs' `agent/foo@1.0.0`
+    would have read as one artifact with two revisions, and deleting a version freed the name for
+    another org (pre-implementation review run #18, `packages/-uluops-analytics`).
+  - *Who is affected:* no published consumer called it. A search of `src` on 2026-11-30 across cli,
+    core, ops-sdk, ops-mcp, registry-sdk, agent-metrics, registry-api and ops-api found sdk-core
+    only. Its first caller is registry-api's deep-analysis worker (checklist P4-6b).
+  - *Unchanged:* no artifact with the old path was ever stored, so the change needs no migration.
+  - `org`, `type`, `name` and `version` must each be one path segment: no `/` or `\\`, not `.` or
+    `..`, no edge whitespace. Anything else throws `ArtifactDescribeError`.
+
+### Added
+
+- **`host` is optional; `resolveRegistryHost()` supplies it** (D72). `ULUOPS_REGISTRY_HOST`
+  (`REGISTRY_HOST_ENV`) when set and non-blank, else `registry.uluops.ai` (`DEFAULT_REGISTRY_HOST`).
+  A port is kept, so `localhost:3001` works for a local registry. An explicit `host` still wins.
+  The host is part of the artifact's identity: two writers set to different values for the same
+  registry split one definition version into two artifacts. Keep the override for a registry that
+  really is another one.
+
 ## [0.21.1] — 2026-11-27
 
 ### Fixed

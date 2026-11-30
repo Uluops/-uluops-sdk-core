@@ -20,7 +20,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { ArtifactHashError, hashBytes, hashFile, hashTree, REPO_ROOT_PATH, toRepoPath } from './hash.js';
-import { locateRepo, registryRepo, type RepoLocation } from './repo.js';
+import { locateRepo, registryRepo, resolveRegistryHost, type RepoLocation } from './repo.js';
 import { conventionPredecessor } from './revision.js';
 import { ARTIFACT_KINDS, type ArtifactDeclaration, type ArtifactKind, type ArtifactKindSource, type ArtifactRole } from './types.js';
 
@@ -154,8 +154,14 @@ export async function describeArtifact(opts: DescribeArtifactOptions): Promise<A
 }
 
 export interface DescribeRegistryArtifactOptions {
-  /** The registry host (`registry.uluops.ai`); a scheme or path is dropped. */
-  host: string;
+  /**
+   * The registry host; a scheme or path is dropped. Omit it: the default is
+   * `resolveRegistryHost()` (`ULUOPS_REGISTRY_HOST`, else `registry.uluops.ai`, D72), which every
+   * writer shares. Pass it only to describe a definition from a registry other than the configured one.
+   */
+  host?: string;
+  /** The owning org's slug (D71): the path is the definition's org URL path. */
+  org: string;
   /** Definition type as the registry names it (`agent`, `command`, `workflow`, `pipeline`). */
   type: string;
   name: string;
@@ -167,16 +173,32 @@ export interface DescribeRegistryArtifactOptions {
   role?: ArtifactRole;
 }
 
-/** The declaration for a registry definition version (D57): `registry:<host>`, `<type>/<name>@<version>`, sha256 of the YAML bytes. */
+/** A path segment the registry could have produced: no separator, no dot segment, no edge whitespace. */
+function requireSegment(value: string, name: string): string {
+  const v = value.normalize('NFC');
+  if (v.includes('/') || v.includes('\\') || v === '.' || v === '..' || v !== v.trim()) {
+    throw new ArtifactDescribeError(`${name} '${v}' is not a single path segment (no '/', no '\\', not '.' or '..', no leading or trailing whitespace)`);
+  }
+  return v;
+}
+
+/**
+ * The declaration for a registry definition version (D57 as amended by D71, D72):
+ * `registry:<host>`, path `orgs/<org>/definitions/<type>/<name>@<version>` (so `https://<host>/<path>`
+ * is the definition's page, and the org makes it unique: the registry is unique per org), and the
+ * sha256 of the stored YAML bytes.
+ */
 export function describeRegistryArtifact(opts: DescribeRegistryArtifactOptions): ArtifactDeclaration {
-  for (const name of ['host', 'type', 'name', 'version'] as const) requireString(opts?.[name], name);
+  for (const name of ['org', 'type', 'name', 'version'] as const) requireString(opts?.[name], name);
+  if (opts.host !== undefined) requireString(opts.host, 'host');
   if (typeof opts.yaml !== 'string' && !(opts.yaml instanceof Uint8Array)) throw new ArtifactDescribeError('yaml is required (the stored YAML, as a string or bytes)');
   if (opts.kind !== undefined) requireKind(opts.kind);
+  const [org, type, name, version] = (['org', 'type', 'name', 'version'] as const).map((k) => requireSegment(opts[k], k));
   return {
     kind: opts.kind ?? 'definition',
     kindSource: opts.kindSource ?? 'harness',
-    repo: registryRepo(opts.host),
-    path: `${opts.type}/${opts.name}@${opts.version}`.normalize('NFC'),
+    repo: registryRepo(opts.host ?? resolveRegistryHost()),
+    path: `orgs/${org}/definitions/${type}/${name}@${version}`,
     hash: hashBytes(opts.yaml),
     role: opts.role ?? 'primary',
   };

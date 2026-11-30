@@ -9,7 +9,7 @@
  */
 
 export { describeArtifact, describeRegistryArtifact, ArtifactDescribeError, type DescribeArtifactOptions, type DescribeRegistryArtifactOptions } from './describe.js';
-export { canonicalRemote, locateRepo, localRepo, redactRemote, registryRepo, RepoCanonicalizationError, type RepoLocation } from './repo.js';
+export { canonicalRemote, locateRepo, localRepo, redactRemote, registryRepo, resolveRegistryHost, DEFAULT_REGISTRY_HOST, REGISTRY_HOST_ENV, RepoCanonicalizationError, type RepoLocation } from './repo.js';
 export { hashBytes, hashFile, hashTree, toRepoPath, ArtifactHashError, REPO_ROOT_PATH, TREE_IGNORED_NAMES, TREE_MAX_FILES } from './hash.js';
 export { conventionPredecessor, counterpartDir, parseVersionedName } from './revision.js';
 export {

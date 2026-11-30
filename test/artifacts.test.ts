@@ -11,7 +11,7 @@
  * rewrites it, so every value these functions emit must pass them. A change
  * there must be copied here.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,9 @@ import {
   canonicalRemote,
   describeArtifact,
   describeRegistryArtifact,
+  resolveRegistryHost,
+  DEFAULT_REGISTRY_HOST,
+  REGISTRY_HOST_ENV,
   hashTree,
   locateRepo,
   conventionPredecessor,
@@ -295,8 +298,10 @@ describe('input validation for JavaScript callers', () => {
     await expect(describeArtifact({} as never)).rejects.toThrow(/target is required/);
     await expect(describeArtifact({ target: '.' } as never)).rejects.toThrow(/kind must be one of spec, plan.*\(got nothing\)/);
     await expect(describeArtifact({ target: '.', kind: 'bogus' } as never)).rejects.toThrow(/kind must be one of .*\(got 'bogus'\)/);
-    expect(() => describeRegistryArtifact({} as never)).toThrow(/host is required/);
-    expect(() => describeRegistryArtifact({ host: 'h.io', type: 'agent', name: 'n', version: '1' } as never)).toThrow(/yaml is required/);
+    expect(() => describeRegistryArtifact({} as never)).toThrow(/org is required/);
+    expect(() => describeRegistryArtifact({ type: 'agent', name: 'n', version: '1', yaml: '' } as never)).toThrow(/org is required/);
+    expect(() => describeRegistryArtifact({ org: 'o', type: 'agent', name: 'n', version: '1' } as never)).toThrow(/yaml is required/);
+    expect(() => describeRegistryArtifact({ host: '  ', org: 'o', type: 'agent', name: 'n', version: '1', yaml: '' })).toThrow(/host is required/);
   });
 });
 
@@ -325,14 +330,56 @@ describe('the versioned-filename convention (D14)', () => {
 });
 
 describe('describeRegistryArtifact', () => {
-  it('registry:<host>, <type>/<name>@<version>, sha256 of the raw YAML bytes', () => {
-    const a = describeRegistryArtifact({ host: 'https://Registry.UluOps.ai/api', type: 'agent', name: 'docker-validator', version: '3.1.0', yaml: 'name: x\n' });
+  const base = { org: 'ulu-labs', type: 'agent', name: 'docker-validator', version: '3.1.0', yaml: 'name: x\n' };
+
+  it('registry:<host>, the org URL path orgs/<org>/definitions/<type>/<name>@<version> (D71), sha256 of the raw YAML bytes', () => {
+    const a = describeRegistryArtifact({ ...base, host: 'https://Registry.UluOps.ai/api' });
     expect(a.repo).toBe('registry:registry.uluops.ai');
     expect(SERVER_REGISTRY_REPO.test(a.repo)).toBe(true);
-    expect(a.path).toBe('agent/docker-validator@3.1.0');
+    expect(a.path).toBe('orgs/ulu-labs/definitions/agent/docker-validator@3.1.0');
     expect(serverPathOk(a.path)).toBe(true);
     // raw bytes: key order matters here, unlike computeHash
-    expect(describeRegistryArtifact({ host: 'h.io', type: 'agent', name: 'n', version: '1', yaml: 'a: 1\nb: 2\n' }).hash)
-      .not.toBe(describeRegistryArtifact({ host: 'h.io', type: 'agent', name: 'n', version: '1', yaml: 'b: 2\na: 1\n' }).hash);
+    expect(describeRegistryArtifact({ ...base, yaml: 'a: 1\nb: 2\n' }).hash)
+      .not.toBe(describeRegistryArtifact({ ...base, yaml: 'b: 2\na: 1\n' }).hash);
+  });
+
+  it('the same type/name@version in two orgs is two artifacts (D71)', () => {
+    expect(describeRegistryArtifact({ ...base, org: 'acme' }).path).not.toBe(describeRegistryArtifact(base).path);
+  });
+
+  describe('host (D72)', () => {
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('defaults to registry.uluops.ai when no host is passed and no override is set', () => {
+      vi.stubEnv(REGISTRY_HOST_ENV, '');
+      expect(DEFAULT_REGISTRY_HOST).toBe('registry.uluops.ai');
+      expect(resolveRegistryHost()).toBe('registry.uluops.ai');
+      expect(describeRegistryArtifact(base).repo).toBe('registry:registry.uluops.ai');
+    });
+
+    it('ULUOPS_REGISTRY_HOST overrides the default, port included, and still passes the server form', () => {
+      vi.stubEnv('ULUOPS_REGISTRY_HOST', 'http://localhost:3001');
+      const a = describeRegistryArtifact(base);
+      expect(a.repo).toBe('registry:localhost:3001');
+      expect(SERVER_REGISTRY_REPO.test(a.repo)).toBe(true);
+    });
+
+    it('a blank override falls back to the default; an explicit host wins over both', () => {
+      vi.stubEnv('ULUOPS_REGISTRY_HOST', '   ');
+      expect(resolveRegistryHost()).toBe('registry.uluops.ai');
+      vi.stubEnv('ULUOPS_REGISTRY_HOST', 'staging.registry.example');
+      expect(describeRegistryArtifact({ ...base, host: 'registry.uluops.ai' }).repo).toBe('registry:registry.uluops.ai');
+    });
+
+    it('reads an explicit env object when given one', () => {
+      expect(resolveRegistryHost({ ULUOPS_REGISTRY_HOST: 'r.example' })).toBe('r.example');
+      expect(resolveRegistryHost({})).toBe('registry.uluops.ai');
+    });
+  });
+
+  it('refuses a segment that would change the path shape', () => {
+    for (const [k, v] of [['org', 'a/b'], ['name', '..'], ['type', 'agent\\x'], ['version', ' 1.0.0'], ['org', '.']] as const) {
+      expect(() => describeRegistryArtifact({ ...base, [k]: v }), `${k}=${JSON.stringify(v)}`).toThrow(/not a single path segment/);
+    }
   });
 });

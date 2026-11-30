@@ -80,6 +80,27 @@ export function localRepo(realRoot: string): string {
   return `local:${createHash('sha256').update(realRoot, 'utf8').digest('hex')}`;
 }
 
+/**
+ * The registry host a `registry:<host>` repo names when no override is set (effectiveness-analytics D72):
+ * the host of the definition URLs the registry serves (`https://registry.uluops.ai/orgs/...`).
+ */
+export const DEFAULT_REGISTRY_HOST = 'registry.uluops.ai';
+
+/** The one environment variable that overrides {@link DEFAULT_REGISTRY_HOST} (D72). */
+export const REGISTRY_HOST_ENV = 'ULUOPS_REGISTRY_HOST';
+
+/**
+ * The registry host every writer uses (D72): `ULUOPS_REGISTRY_HOST` when set and non-blank, else
+ * `registry.uluops.ai`. The override exists for a local or staging registry, so its artifacts name
+ * the registry they came from. Two writers must never override to different values for the same
+ * registry: the host is part of the artifact's identity, and a second value splits one definition
+ * version into two artifacts.
+ */
+export function resolveRegistryHost(env: NodeJS.ProcessEnv = process.env): string {
+  const v = env[REGISTRY_HOST_ENV]?.trim();
+  return v ? v : DEFAULT_REGISTRY_HOST;
+}
+
 /** `registry:<host>` for a registry-hosted definition version (D57). `host` may carry a port. */
 export function registryRepo(host: string): string {
   const h = host.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '');

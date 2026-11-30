@@ -709,25 +709,30 @@ How the register is applied:
 It is **Node only** and **subpath-only**: it shells out to `git` (any version with `rev-parse --path-format`, git ≥ 2.31) and reads the filesystem, so the root entry does not re-export it. Without `git` on `PATH`, every target is treated as outside git (`local:` repos). Its types are type-only and safe in a browser.
 
 ```typescript
-import { describeArtifact } from '@uluops/sdk-core/artifacts';
+import { describeArtifact, describeRegistryArtifact } from '@uluops/sdk-core/artifacts';
 
 // Call it before the agent starts: the hash is the revision at spawn.
 const artifact = await describeArtifact({ target: 'specs/drafts/x-spec-v0_4_3.md', kind: 'spec' });
 // { kind: 'spec', kindSource: 'caller', repo: 'github.com/uluops/uluops-specifications',
 //   path: 'specs/drafts/x-spec-v0_4_3.md', hash: 'sha256:…',
 //   revisionOf: 'specs/drafts/x-spec-v0_4_2.md', revisionOfSource: 'convention', role: 'primary' }
+
+// A registry definition version: no git, no filesystem. Hash the YAML as stored.
+const def = describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', yaml: storedYaml });
+// { kind: 'definition', kindSource: 'harness', repo: 'registry:registry.uluops.ai',
+//   path: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.2.0', hash: 'sha256:…', role: 'primary' }
 ```
 
 | Field | Rule |
 |---|---|
-| `repo` | The `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed. Every clone and worktree of one remote gives the same value. In git without a remote: `local:<sha256>` of the main checkout's real path, shared by its worktrees. Outside git: `local:<sha256>` of the directory holding the target. A registry definition: `registry:<host>` (`describeRegistryArtifact`). |
-| `path` | Relative to the checkout or worktree root, `/`-separated, NFC, after resolving symlinks: a target reached through a symlinked path declares the same artifact as its real path (fixed in 0.21.1). The root itself is `.` (a whole-checkout review, hashed as `tree:`; needs ops-api 4d4b150a or later, which a server before it refuses with a 400). A registry definition: `<type>/<name>@<version>`. |
+| `repo` | The `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed. Every clone and worktree of one remote gives the same value. In git without a remote: `local:<sha256>` of the main checkout's real path, shared by its worktrees. Outside git: `local:<sha256>` of the directory holding the target. A registry definition: `registry:<host>` (`describeRegistryArtifact`), where `<host>` is `registry.uluops.ai` unless `ULUOPS_REGISTRY_HOST` names another registry (a local or staging one; v0.22.0+). Every writer resolves it the same way (`resolveRegistryHost`), because the host is part of the artifact's identity. |
+| `path` | Relative to the checkout or worktree root, `/`-separated, NFC, after resolving symlinks: a target reached through a symlinked path declares the same artifact as its real path (fixed in 0.21.1). The root itself is `.` (a whole-checkout review, hashed as `tree:`; needs ops-api 4d4b150a or later, which a server before it refuses with a 400). A registry definition: its org URL path, `orgs/<org>/definitions/<type>/<name>@<version>` (v0.22.0+; `https://<host>/<path>` is the definition's page). The org is required because the registry is unique per org. |
 | `hash` | A file: `sha256:` of its bytes. A directory: `tree:`, the sha256 of a manifest of `path NUL sha256 NUL` per regular file, sorted by UTF-8 bytes, skipping symlinks and `.git`, `node_modules` and `dist` at any depth. A registry definition: `sha256:` of the stored YAML bytes, raw (not `computeHash`, which normalizes). |
 | `hashError` | Set instead of `hash` when the target is missing, unreadable, or a directory over 100,000 files. `describeArtifact` does not throw for these. |
 | `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. |
 
 Errors you can catch, all from `@uluops/sdk-core/artifacts`:
-- `ArtifactDescribeError`: a caller error `describeArtifact` cannot represent (missing `target`, a `kind` outside `ARTIFACT_KINDS`, a `revisionOf` outside the repo or at its root).
+- `ArtifactDescribeError`: a caller error `describeArtifact` cannot represent (missing `target`, a `kind` outside `ARTIFACT_KINDS`, a `revisionOf` outside the repo or at its root), or a `describeRegistryArtifact` field that is missing or is not one path segment (`/`, `\\`, `.`, `..`, edge whitespace).
 - `RepoCanonicalizationError`: the `origin` remote has no `host/owner/name` reading. The message names the repository and redacts any credentials in the URL (`https://***@…`).
 - `ArtifactHashError`: raised inside `hashTree` (over `TREE_MAX_FILES`); `describeArtifact` turns it into `hashError` instead of throwing.
 
@@ -747,7 +752,7 @@ Limitations, stated rather than resolved:
 | `@uluops/sdk-core/config` | `loadCredentials`, `loadConfig`, constants, `EnvVarConfig` |
 | `@uluops/sdk-core/config/constants` | Shared constants without the loaders: `SDK_CORE_VERSION`, timeout, retry and backoff defaults, API key prefix and length, `CONFIG_PATHS` |
 | `@uluops/sdk-core/decisions` | `classifyDecision`, `resolveDecisionCategory`, `buildVocabularyMap`, `DecisionCategory`, `DecisionVocabularyMap` ([Decision Classification](#decision-classification)) |
-| `@uluops/sdk-core/artifacts` | Node only. `describeArtifact`, `describeRegistryArtifact`, `locateRepo`, `canonicalRemote`, `redactRemote`, `registryRepo`, `localRepo`, `hashFile`, `hashTree(root, dir)`, `hashBytes`, `conventionPredecessor`, `ARTIFACT_KINDS`, `REPO_ROOT_PATH`, `TREE_MAX_FILES`, `TREE_IGNORED_NAMES`, the errors `ArtifactDescribeError`, `RepoCanonicalizationError`, `ArtifactHashError`, and the wire types `ArtifactDeclaration`, `ArtifactRead`, `ArtifactKind`, `StageRole`, `RunPurpose` ([Artifact Declarations](#artifact-declarations)) |
+| `@uluops/sdk-core/artifacts` | Node only. `describeArtifact`, `describeRegistryArtifact`, `locateRepo`, `canonicalRemote`, `redactRemote`, `registryRepo`, `resolveRegistryHost`, `DEFAULT_REGISTRY_HOST`, `REGISTRY_HOST_ENV`, `localRepo`, `hashFile`, `hashTree(root, dir)`, `hashBytes`, `conventionPredecessor`, `ARTIFACT_KINDS`, `REPO_ROOT_PATH`, `TREE_MAX_FILES`, `TREE_IGNORED_NAMES`, the errors `ArtifactDescribeError`, `RepoCanonicalizationError`, `ArtifactHashError`, and the wire types `ArtifactDeclaration`, `ArtifactRead`, `ArtifactKind`, `StageRole`, `RunPurpose` ([Artifact Declarations](#artifact-declarations)) |
 | `@uluops/sdk-core/utils` | `createLogger`, `redactSensitive`, `sanitizeString`, `sleep`, `retry`, `toQuery`, `computeHash`, `computePromptHash`, `verifyHash`, `verifyPromptHash` |
 
 ## Extending for Your SDK
