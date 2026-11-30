@@ -29,7 +29,7 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 - **`registryRepo` kept userinfo.** `https://user:token@registry.example` became `registry:user:token@registry.example`, which sent the credential in the request body and drew a 400 whose message ("with a lower-case host") hid the cause. Userinfo is now dropped, as `canonicalRemote` already did for git remotes.
 - **The `ArtifactDeclaration.path` doc described the pre-0.22.0 registry form.** The type's doc now states the org URL path.
 - **`canonicalRemote` had no doc comment.** Its block sat above `redactRemote`'s and attached to nothing. `describeArtifact`, `describeRegistryArtifact` and `resolveRegistryHost` gain `@param`, `@returns`, `@throws` and `@example`, so the editor hover carries the contract.
-- **The README's registry example used an undefined `storedYaml`.** It now defines it. The README also lists every artifacts export, says the subpath is ESM-only, and states the host and port rules.
+- **The README's registry example used an undefined `storedYaml`.** It now defines it. The README also lists every artifacts export, says the subpath is ESM-only, and states the host and port rules. It also drops its version markers (`v0.21.0+`, `0.15.0+`, …) and migration notes: what changed in which release, and how to migrate, live in this CHANGELOG (the 0.20.0 `invalid`-category note is under [0.20.0]).
 
 *Found by consumer-validate run #5 (tracker `-uluops-sdk-core`) before publish.*
 
