@@ -33,16 +33,6 @@ export class RepoCanonicalizationError extends Error {
 }
 
 /**
- * The canonical form of a git remote URL, or throws.
- *
- * Accepts `https://[user@]host[:port]/owner/name[.git][/]`, `ssh://[user@]host[:port]/owner/name[.git]`,
- * `git://…`, and scp-like `[user@]host:owner/name[.git]`. A remote with more
- * than two path segments (`host/group/sub/name`) keeps the first and last:
- * the server's form is exactly three segments. *That loses the subgroup*, so
- * two GitLab projects `g/a/x` and `g/b/x` would collide. No UluOps remote has
- * a subgroup today; the limitation is stated rather than resolved.
- */
-/**
  * A remote URL safe to put in a message: any `user:password@` / `token@` userinfo is replaced
  * by `***@`. Remotes routinely embed CI tokens (`https://x-access-token:…@github.com/…`), and
  * an error message lands in logs (dx-validator, 0.21.0 pre-publish: the raw URL was echoed).
@@ -53,6 +43,16 @@ export function redactRemote(url: string): string {
 
 const EXPECTED_REMOTE = 'expected https://host/owner/name, ssh://host/owner/name or git@host:owner/name';
 
+/**
+ * The canonical form of a git remote URL, or throws.
+ *
+ * Accepts `https://[user@]host[:port]/owner/name[.git][/]`, `ssh://[user@]host[:port]/owner/name[.git]`,
+ * `git://…`, and scp-like `[user@]host:owner/name[.git]`. A remote with more
+ * than two path segments (`host/group/sub/name`) keeps the first and last:
+ * the server's form is exactly three segments. *That loses the subgroup*, so
+ * two GitLab projects `g/a/x` and `g/b/x` would collide. No UluOps remote has
+ * a subgroup today; the limitation is stated rather than resolved.
+ */
 export function canonicalRemote(url: string): string {
   const raw = url.trim();
   let host: string;
@@ -96,15 +96,31 @@ export const REGISTRY_HOST_ENV = 'ULUOPS_REGISTRY_HOST';
  * registry: the host is part of the artifact's identity, and a second value splits one definition
  * version into two artifacts.
  */
+/**
+ * @param env The environment to read; defaults to `process.env` (pass one in tests).
+ * @returns The trimmed override, or {@link DEFAULT_REGISTRY_HOST}. The value is not validated here:
+ *   `registryRepo` normalizes it exactly as it does an explicit `host` (scheme, userinfo and path
+ *   dropped, lower-cased, port kept).
+ */
 export function resolveRegistryHost(env: NodeJS.ProcessEnv = process.env): string {
   const v = env[REGISTRY_HOST_ENV]?.trim();
   return v ? v : DEFAULT_REGISTRY_HOST;
 }
 
-/** `registry:<host>` for a registry-hosted definition version (D57). `host` may carry a port. */
+/**
+ * `registry:<host>` for a registry-hosted definition version (D57). Accepts a bare host or a URL:
+ * the scheme, any `user[:password]@` userinfo and any path are dropped, the rest is lower-cased,
+ * and a port is kept (`localhost:3002`), unlike a git remote's. Userinfo is dropped so that a
+ * credential in a configured URL never reaches a stored identity.
+ *
+ * @throws RepoCanonicalizationError when nothing is left of the host (`https://`, `/`); the message
+ *   shows the input with any userinfo redacted.
+ */
 export function registryRepo(host: string): string {
-  const h = host.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '');
-  if (h.length === 0) throw new RepoCanonicalizationError('registry host is empty');
+  const h = host.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^[^@/]*@/, '').replace(/\/.*$/, '');
+  if (h.length === 0) {
+    throw new RepoCanonicalizationError(`registry host '${redactRemote(host.trim())}' has no host part (expected a host such as registry.uluops.ai or localhost:3002)`);
+  }
   return `registry:${h}`;
 }
 

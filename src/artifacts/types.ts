@@ -40,7 +40,7 @@ export interface ArtifactDeclaration {
   kindSource: ArtifactKindSource;
   /** Canonical (D28, D57): `host/owner/name`, `local:<64 hex>` or `registry:<host>`. */
   repo: string;
-  /** Repo-relative, `/`-separated, NFC. For a registry artifact, `<type>/<name>@<version>`. */
+  /** Repo-relative, `/`-separated, NFC. For a registry artifact, the org URL path `orgs/<org>/definitions/<type>/<name>@<version>` (from 0.22.0; build it with `describeRegistryArtifact`, never by hand). */
   path: string;
   /** `sha256:<64 hex>` (a file, or registry YAML) or `tree:<64 hex>` (a directory). The revision at spawn (D15). */
   hash?: string | null;

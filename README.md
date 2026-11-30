@@ -11,7 +11,7 @@ UluOps turns agent runs into tracked findings — scored, fingerprinted, and car
 [![Node.js](https://img.shields.io/badge/Node.js-20.3+-green.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue.svg)](https://www.typescriptlang.org/)
 
-Shared infrastructure for UluOps SDKs. Provides HTTP client, authentication strategies, error hierarchy, configuration loaders, utility functions, and the decision-classification register used by [`@uluops/ops-sdk`](https://www.npmjs.com/package/@uluops/ops-sdk) and [`@uluops/registry-sdk`](https://www.npmjs.com/package/@uluops/registry-sdk).
+Shared infrastructure for UluOps SDKs: HTTP client, authentication strategies, error hierarchy, configuration loaders, utility functions, the decision-classification register, and the artifact-declaration builders that every tracker writer uses (`@uluops/sdk-core/artifacts`, Node only). It is used by [`@uluops/ops-sdk`](https://www.npmjs.com/package/@uluops/ops-sdk), [`@uluops/registry-sdk`](https://www.npmjs.com/package/@uluops/registry-sdk) and `@uluops/core`, and is designed to be extended by an SDK rather than used directly by end users.
 
 ## Quick Start
 
@@ -90,10 +90,10 @@ try {
 - [Installation](#installation)
 - [API Reference](#api-reference)
   - [HttpClient](#httpclient)
+  - [Security Events](#security-events)
   - [Authentication](#authentication)
   - [Errors](#errors)
   - [Configuration](#configuration)
-  - [Security Events](#security-events)
   - [Utilities](#utilities)
   - [Decision Classification](#decision-classification)
   - [Artifact Declarations](#artifact-declarations)
@@ -104,7 +104,7 @@ try {
 
 ## Overview
 
-This package extracts the shared infrastructure that was duplicated across `@uluops/ops-sdk` and `@uluops/registry-sdk`. It provides:
+It provides:
 
 - **HTTP Client**: Native `fetch`-based client with timeout, retry, auth, rate limiting, `{ data: T }` envelope parsing, and a structured [security-event channel](#security-events)
 - **Authentication**: API key and JWT session strategies with automatic token refresh
@@ -205,12 +205,8 @@ const result = await client.request<MyType>('POST', '/idempotent-endpoint', {
   retryMutations: true,
 });
 
-// Runtime validation: the generic T is asserted at the JSON boundary, NOT
-// validated at runtime (same convention as axios/ky/got). For runtime
-// guarantees, parse the result yourself with a Zod schema. The SDK deliberately
-// does NOT accept a caller-supplied schema — an earlier `options.schema` was
-// removed in 0.11.0 because any object with a `.parse` method was accepted,
-// creating a code-execution primitive from untrusted input. See CHANGELOG 0.11.0.
+// The generic T is asserted at the JSON boundary, not validated at runtime.
+// Parse the result yourself (the client takes no schema option; CHANGELOG 0.11.0 says why).
 import { z } from 'zod';
 const schema = z.object({ id: z.string(), name: z.string() });
 const validated = schema.parse(await client.get<unknown>('/endpoint'));
@@ -271,12 +267,9 @@ if (info) {
 
 The client automatically retries on transient errors (502, 503, 504, 429) and network failures (DNS, connection reset, ECONNREFUSED) with exponential backoff and jitter:
 
-- **`retries` counts attempts, not re-tries**: it is the total number of attempts, with a floor of one. `retries: 3` (the default) is one try plus up to two retries; `retries: 0` and `retries: 1` both make exactly one attempt
-- **GET requests**: Retried on transient errors, up to `retries` attempts
-- **Mutations (POST/PUT/DELETE)**: Only retried when `retryMutations: true`
-- **Network errors**: Retried under the same rule. A GET is retried; a mutation is retried only with `retryMutations: true`. `isRetryable()` on a `NetworkError` is always `true`; whether the client retries also depends on the method
+- **`retries` counts attempts, not re-tries**: it is the total number of attempts, with a floor of one. `retries: 3` (the default) is one try plus up to two retries; `retries: 0` and `retries: 1` both make exactly one attempt and surface the real typed error (e.g. `NetworkError`). Neither skips the request
+- **GET vs mutations**: a GET is retried on transient and network errors, up to `retries` attempts; a mutation (POST/PUT/DELETE) only with `retryMutations: true`. `isRetryable()` on a `NetworkError` is always `true`; whether the client retries also depends on the method
 - **Backoff**: Exponential with jitter (base: 1s, max: 30s)
-- **`retries: 0`**: Makes exactly one attempt (no retries) and surfaces the real typed error (e.g. `NetworkError`) — it does **not** skip the request
 - **401 handling**: Automatic token refresh with deduplication (one refresh at a time). A 401 with no configured credentials throws a `UnauthorizedError` explaining how to set them; a 401 with credentials present preserves the server's reason and appends guidance that the credential may be expired, revoked, or invalid
 - **Redirects are NOT retried**: an upstream 3xx from the configured origin throws a non-retryable `RedirectError` (see [Security Events](#security-events)) — it is rejected before the request body is replayed, not treated as a transient fault
 - **Server opt-out (v0.19.0+)**: a response whose error `details.retryable` is literally `false` is never retried, whatever its status — e.g. the tracker's 503 `busy` / `query_timeout`. The reason survives on `error.details.reason`
@@ -704,20 +697,22 @@ How the register is applied:
 
 ### Artifact Declarations
 
-`@uluops/sdk-core/artifacts` (v0.21.0+) builds the artifact object the tracker stores with a run: what an agent instance reviewed, and at which revision. Every writer (`@uluops/ops-sdk`, `@uluops/core`, `ulu artifact describe`) uses these functions, so no writer computes its own `repo` or `hash`. The tracker validates every canonical form and refuses a non-canonical one with a 400; it never rewrites it.
+`@uluops/sdk-core/artifacts` (v0.21.0+) builds the artifact object the tracker stores with a run: what an agent instance reviewed, and at which revision. Every writer (`@uluops/ops-sdk`, `@uluops/core`, `ulu artifact describe`, registry-api's deep-analysis worker) uses these functions, so no writer computes its own `repo`, `path` or `hash`. The tracker refuses a non-canonical form with a 400 and never rewrites one.
 
-It is **Node only** and **subpath-only**: it shells out to `git` (any version with `rev-parse --path-format`, git ≥ 2.31) and reads the filesystem, so the root entry does not re-export it. Without `git` on `PATH`, every target is treated as outside git (`local:` repos). Its types are type-only and safe in a browser.
+It is **Node only**, **ESM only** and **subpath-only**: it shells out to `git` (any version with `rev-parse --path-format`, git ≥ 2.31) and reads the filesystem, so the root entry does not re-export it, and `require()` of it fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`. Without `git` on `PATH`, every target is treated as outside git (`local:` repos). Its types are type-only and safe in a browser.
 
 ```typescript
+import { readFile } from 'node:fs/promises';
 import { describeArtifact, describeRegistryArtifact } from '@uluops/sdk-core/artifacts';
 
-// Call it before the agent starts: the hash is the revision at spawn.
+// A file or directory. Call it before the agent starts: the hash is the revision at spawn.
 const artifact = await describeArtifact({ target: 'specs/drafts/x-spec-v0_4_3.md', kind: 'spec' });
 // { kind: 'spec', kindSource: 'caller', repo: 'github.com/uluops/uluops-specifications',
 //   path: 'specs/drafts/x-spec-v0_4_3.md', hash: 'sha256:…',
 //   revisionOf: 'specs/drafts/x-spec-v0_4_2.md', revisionOfSource: 'convention', role: 'primary' }
 
-// A registry definition version: no git, no filesystem. Hash the YAML as stored.
+// A registry definition version (v0.22.0+): no git, no filesystem. Hash the YAML exactly as stored.
+const storedYaml = await readFile('dogen-explorer.agent.yaml', 'utf8'); // or the registry's stored column
 const def = describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', yaml: storedYaml });
 // { kind: 'definition', kindSource: 'harness', repo: 'registry:registry.uluops.ai',
 //   path: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.2.0', hash: 'sha256:…', role: 'primary' }
@@ -725,20 +720,39 @@ const def = describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'do
 
 | Field | Rule |
 |---|---|
-| `repo` | The `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed. Every clone and worktree of one remote gives the same value. In git without a remote: `local:<sha256>` of the main checkout's real path, shared by its worktrees. Outside git: `local:<sha256>` of the directory holding the target. A registry definition: `registry:<host>` (`describeRegistryArtifact`), where `<host>` is `registry.uluops.ai` unless `ULUOPS_REGISTRY_HOST` names another registry (a local or staging one; v0.22.0+). Every writer resolves it the same way (`resolveRegistryHost`), because the host is part of the artifact's identity. |
-| `path` | Relative to the checkout or worktree root, `/`-separated, NFC, after resolving symlinks: a target reached through a symlinked path declares the same artifact as its real path (fixed in 0.21.1). The root itself is `.` (a whole-checkout review, hashed as `tree:`; needs ops-api 4d4b150a or later, which a server before it refuses with a 400). A registry definition: its org URL path, `orgs/<org>/definitions/<type>/<name>@<version>` (v0.22.0+; `https://<host>/<path>` is the definition's page). The org is required because the registry is unique per org. |
-| `hash` | A file: `sha256:` of its bytes. A directory: `tree:`, the sha256 of a manifest of `path NUL sha256 NUL` per regular file, sorted by UTF-8 bytes, skipping symlinks and `.git`, `node_modules` and `dist` at any depth. A registry definition: `sha256:` of the stored YAML bytes, raw (not `computeHash`, which normalizes). |
-| `hashError` | Set instead of `hash` when the target is missing, unreadable, or a directory over 100,000 files. `describeArtifact` does not throw for these. |
-| `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. |
+| `repo` | **A checkout:** the `origin` remote as `host/owner/name`, lower-cased, with scheme, user, port and `.git` removed, so every clone and worktree of one remote gives the same value. In git without a remote, `local:<sha256>` of the main checkout's real path, shared by its worktrees; outside git, `local:<sha256>` of the directory holding the target. **A registry definition:** `registry:<host>`. The host is `registry.uluops.ai`, or `ULUOPS_REGISTRY_HOST` when it is set and not blank. A blank value falls back to the default, and `resolveRegistryHost()` reads it. Unlike a git remote, the host keeps its port (`localhost:3002`); a scheme, userinfo or path is dropped, whether it came from the variable or from the `host` option. |
+| `path` | **A checkout:** relative to the checkout or worktree root, `/`-separated, NFC, after resolving symlinks (a target reached through a symlink declares the same artifact as its real path). The root itself is `.`, hashed as `tree:`. **A registry definition:** the org URL path `orgs/<org>/definitions/<type>/<name>@<version>`. `org` is the slug (`ulu-labs`), never the org id. The org is required because the registry is unique per org, and in production `https://registry.uluops.ai/<path>` is the definition's page. |
+| `hash` | A file: `sha256:` of its bytes. A directory: `tree:`, the sha256 of a manifest of `path NUL sha256 NUL` per regular file, sorted by UTF-8 bytes, skipping symlinks and `.git`, `node_modules` and `dist` at any depth. A registry definition: `sha256:` of the stored YAML bytes, raw. This is not `computeHash`, which normalizes and is also written `sha256:`, so never compare the two. |
+| `hashError` | Set instead of `hash` when the target is missing, unreadable, or a directory over 100,000 files. |
+| `revisionOf` | The predecessor's path. By default, from the versioned-filename convention: the nearest lower `-vMAJ_MIN_PATCH` file of the same stem and extension, in the same directory or the matching `drafts/` ↔ `completed/` one (`revisionOfSource: 'convention'`). Pass a path to name it yourself (`'caller'`), or `null` for none. Registry artifacts carry none. |
+
+> **Needs ops-api 4d4b150a or later** for a repository-root target (`path: '.'`). An older server refuses it with a 400.
 
 Errors you can catch, all from `@uluops/sdk-core/artifacts`:
-- `ArtifactDescribeError`: a caller error `describeArtifact` cannot represent (missing `target`, a `kind` outside `ARTIFACT_KINDS`, a `revisionOf` outside the repo or at its root), or a `describeRegistryArtifact` field that is missing or is not one path segment (`/`, `\\`, `.`, `..`, edge whitespace).
-- `RepoCanonicalizationError`: the `origin` remote has no `host/owner/name` reading. The message names the repository and redacts any credentials in the URL (`https://***@…`).
-- `ArtifactHashError`: raised inside `hashTree` (over `TREE_MAX_FILES`); `describeArtifact` turns it into `hashError` instead of throwing.
+- `ArtifactDescribeError`, for a caller error:
+  - **From `describeArtifact`:** a missing `target`, a `kind` outside `ARTIFACT_KINDS`, or a `revisionOf` outside the repo or at its root.
+  - **From `describeRegistryArtifact`:** a missing field; a field that is not one path segment (a `/`, `\`, `@`, `.`, `..`, or leading or trailing whitespace); an `org` that is not a slug; or a host with no host part. The host message names the option or `ULUOPS_REGISTRY_HOST`, whichever supplied it.
+- `RepoCanonicalizationError`: the `origin` remote has no `host/owner/name` reading, or `registryRepo` was called directly with a host that has no host part. The message redacts any credentials in the URL (`https://***@…`).
+- `ArtifactHashError`: raised inside `hashTree` (over `TREE_MAX_FILES`). `describeArtifact` never throws for an unhashable target: it returns `hash: null` and a `hashError`.
 
-The lower-level functions take explicit roots: `hashTree(root, dir)` hashes `dir` with paths relative to `root` (from `locateRepo(target, isDirectory)`), `hashFile(file)` and `hashBytes(bytes)` hash content only, and `REPO_ROOT_PATH` is `'.'`.
+The lower-level functions take explicit roots:
+- `hashTree(root, dir)` hashes `dir` with paths relative to `root` (from `locateRepo(target, isDirectory)`).
+- `hashFile(file)` and `hashBytes(bytes)` hash content only.
+- `toRepoPath(root, abs)` gives the repo-relative form.
+- `parseVersionedName(name)` and `counterpartDir(dir)` are the pieces `conventionPredecessor` uses.
+- `registryRepo(host)` takes an explicit host and never reads the environment.
+- `REPO_ROOT_PATH` is `'.'`.
 
-Limitations, stated rather than resolved:
+Exported types for writers:
+- `ArtifactDeclaration` is what you send; `ArtifactRead` is what the tracker returns.
+- `DescribeArtifactOptions` and `DescribeRegistryArtifactOptions` are the option shapes.
+- `ArtifactKind`, `ArtifactKindSource`, `ArtifactRevisionOfSource`, `ArtifactRole` and `ArtifactProvenance` are the field vocabularies.
+- `RepoLocation` is what `locateRepo` returns.
+- `StageRole` and `RunPurpose` are the run fields.
+
+Decision numbers in the TSDoc and CHANGELOG (`D57`, `D71`, …) refer to the UluOps effectiveness-analytics specification, where each rule's reasoning is recorded.
+
+Limitations:
 - A remote with a subgroup (`host/group/sub/name`) keeps only its first and last segments, because the tracker's form is three segments. Two such projects with the same group and name would share a `repo`.
 - The `tree:` ignore list is fixed. `.gitignore` is not read, so untracked output under another name (`coverage/`) changes a directory's hash.
 
@@ -752,7 +766,7 @@ Limitations, stated rather than resolved:
 | `@uluops/sdk-core/config` | `loadCredentials`, `loadConfig`, constants, `EnvVarConfig` |
 | `@uluops/sdk-core/config/constants` | Shared constants without the loaders: `SDK_CORE_VERSION`, timeout, retry and backoff defaults, API key prefix and length, `CONFIG_PATHS` |
 | `@uluops/sdk-core/decisions` | `classifyDecision`, `resolveDecisionCategory`, `buildVocabularyMap`, `DecisionCategory`, `DecisionVocabularyMap` ([Decision Classification](#decision-classification)) |
-| `@uluops/sdk-core/artifacts` | Node only. `describeArtifact`, `describeRegistryArtifact`, `locateRepo`, `canonicalRemote`, `redactRemote`, `registryRepo`, `resolveRegistryHost`, `DEFAULT_REGISTRY_HOST`, `REGISTRY_HOST_ENV`, `localRepo`, `hashFile`, `hashTree(root, dir)`, `hashBytes`, `conventionPredecessor`, `ARTIFACT_KINDS`, `REPO_ROOT_PATH`, `TREE_MAX_FILES`, `TREE_IGNORED_NAMES`, the errors `ArtifactDescribeError`, `RepoCanonicalizationError`, `ArtifactHashError`, and the wire types `ArtifactDeclaration`, `ArtifactRead`, `ArtifactKind`, `StageRole`, `RunPurpose` ([Artifact Declarations](#artifact-declarations)) |
+| `@uluops/sdk-core/artifacts` | Node only. `describeArtifact`, `describeRegistryArtifact`, `locateRepo`, `canonicalRemote`, `redactRemote`, `registryRepo`, `resolveRegistryHost`, `DEFAULT_REGISTRY_HOST`, `REGISTRY_HOST_ENV`, `localRepo`, `hashFile`, `hashTree(root, dir)`, `hashBytes`, `toRepoPath`, `conventionPredecessor`, `parseVersionedName`, `counterpartDir`, `ARTIFACT_KINDS`, `REPO_ROOT_PATH`, `TREE_MAX_FILES`, `TREE_IGNORED_NAMES`, the errors `ArtifactDescribeError`, `RepoCanonicalizationError`, `ArtifactHashError`, and the types listed under [Artifact Declarations](#artifact-declarations) ([Artifact Declarations](#artifact-declarations)) |
 | `@uluops/sdk-core/utils` | `createLogger`, `redactSensitive`, `sanitizeString`, `sleep`, `retry`, `toQuery`, `computeHash`, `computePromptHash`, `verifyHash`, `verifyPromptHash` |
 
 ## Extending for Your SDK
@@ -761,23 +775,7 @@ This package is designed to be extended, not used directly by end users. Here's 
 
 ### 1. Extend HttpClient with SDK defaults
 
-```typescript
-// my-sdk/src/http/http-client.ts
-import { HttpClient, type HttpClientConfig } from '@uluops/sdk-core/http';
-import { SDK_VERSION, DEFAULT_BASE_URL } from '../config/constants.js';
-
-export class MyHttpClient extends HttpClient {
-  constructor(config: Partial<HttpClientConfig> = {}) {
-    super({
-      ...config,
-      baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
-      sdkName: '@my-org/my-sdk',
-      sdkVersion: SDK_VERSION,
-      loggerPrefix: '[my-sdk:http]',
-    });
-  }
-}
-```
+The [Quick Start](#building-an-sdk-on-top-of-sdk-core) subclass is the pattern. In a real SDK, take `sdkVersion` and the default `baseUrl` from your own generated constants, and spread `config` **before** the fixed fields so a caller cannot override `sdkName`.
 
 ### 2. Alias the base error class
 
@@ -794,26 +792,7 @@ export {
 
 ### 3. Wrap config loaders with SDK-specific env vars
 
-```typescript
-// my-sdk/src/config/loaders.ts
-import { loadConfig as coreLoadConfig, type EnvVarConfig } from '@uluops/sdk-core/config';
-
-const MY_ENV_VARS: EnvVarConfig = {
-  apiKey: 'MY_SDK_API_KEY',
-  email: 'MY_SDK_EMAIL',
-  password: 'MY_SDK_PASSWORD',
-  baseUrl: 'MY_SDK_BASE_URL',
-  debug: 'MY_SDK_DEBUG',
-};
-
-export function loadConfig(options = {}) {
-  return coreLoadConfig({
-    ...options,
-    envVars: MY_ENV_VARS,
-    defaults: { baseUrl: 'https://api.my-service.com/v1' },
-  });
-}
-```
+Pass your own `EnvVarConfig` to `loadConfig` / `loadCredentials`, as in [Configuration](#configuration), and fix your default `baseUrl` there (`defaults: { baseUrl }`).
 
 ### 4. Re-export shared utilities
 

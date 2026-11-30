@@ -6,30 +6,32 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [0.22.0] — 2026-11-30
 
-### Changed
-
-- **Breaking: `describeRegistryArtifact` takes `org` and returns the definition's org URL path**
-  (effectiveness-analytics spec D71, Alex 2026-11-30). The path was `<type>/<name>@<version>`
-  and is now `orgs/<org>/definitions/<type>/<name>@<version>`, so `https://<host>/<path>` is the
-  definition's page. `org` is required.
-  - *Why:* the registry is unique per org, and the old path named none. Two orgs' `agent/foo@1.0.0`
-    would have read as one artifact with two revisions, and deleting a version freed the name for
-    another org (pre-implementation review run #18, `packages/-uluops-analytics`).
-  - *Who is affected:* no published consumer called it. A search of `src` on 2026-11-30 across cli,
-    core, ops-sdk, ops-mcp, registry-sdk, agent-metrics, registry-api and ops-api found sdk-core
-    only. Its first caller is registry-api's deep-analysis worker (checklist P4-6b).
-  - *Unchanged:* no artifact with the old path was ever stored, so the change needs no migration.
-  - `org`, `type`, `name` and `version` must each be one path segment: no `/` or `\\`, not `.` or
-    `..`, no edge whitespace. Anything else throws `ArtifactDescribeError`.
-
 ### Added
 
-- **`host` is optional; `resolveRegistryHost()` supplies it** (D72). `ULUOPS_REGISTRY_HOST`
-  (`REGISTRY_HOST_ENV`) when set and non-blank, else `registry.uluops.ai` (`DEFAULT_REGISTRY_HOST`).
-  A port is kept, so `localhost:3001` works for a local registry. An explicit `host` still wins.
-  The host is part of the artifact's identity: two writers set to different values for the same
-  registry split one definition version into two artifacts. Keep the override for a registry that
-  really is another one.
+- **`host` is optional; `resolveRegistryHost()` supplies it** (D72). It reads `ULUOPS_REGISTRY_HOST` (`REGISTRY_HOST_ENV`), else `registry.uluops.ai` (`DEFAULT_REGISTRY_HOST`).
+  - A blank value falls back to the default.
+  - The variable is normalized exactly like the `host` option: scheme, userinfo and path are dropped, the host is lower-cased, and a port is kept (`localhost:3002`).
+  - An explicit `host` still wins.
+  - The host is part of the artifact's identity. Two writers set to different values for the same registry would split one definition version into two artifacts, so use the override only for a registry that really is another one.
+
+### Changed
+
+- **Breaking: `describeRegistryArtifact` requires `org`, and its `path` is the definition's org URL path.**
+  - The path was `<type>/<name>@<version>` and is now `orgs/<org>/definitions/<type>/<name>@<version>`. In production, `https://registry.uluops.ai/<path>` is the definition's page.
+  - `org` must be the org's slug (`ulu-labs`): lower-case letters, digits and hyphens. An org id or a mixed-case name throws `ArtifactDescribeError`.
+  - `org`, `type`, `name` and `version` must each be one path segment: no `/`, `\` or `@` (an `@` would make `name@version` ambiguous), not `.` or `..`, no edge whitespace. Anything else throws `ArtifactDescribeError`.
+  - *Why:* the registry is unique per org, and the old path named none. Two orgs' `agent/foo@1.0.0` would have read as one artifact with two revisions, and deleting a version freed the name for another org. (Effectiveness-analytics spec D71, Alex 2026-11-30; pre-implementation review run #18, tracker `packages/-uluops-analytics`.)
+  - *Who is affected:* no published consumer called it, so no stored artifact uses the old path and nothing needs migrating. The first caller is registry-api's deep-analysis worker. (Search of `src` across cli, core, ops-sdk, ops-mcp, registry-sdk, agent-metrics, registry-api and ops-api, 2026-11-30.)
+- **A host with no host part now throws `ArtifactDescribeError` naming its source.** For example, `ULUOPS_REGISTRY_HOST='https://'` gives `ULUOPS_REGISTRY_HOST 'https://' has no host part (…)`. The README lists this class for this function, but the host check used to surface `RepoCanonicalizationError: registry host is empty`, which named neither the variable nor the value. `registryRepo` called directly still throws `RepoCanonicalizationError`, with the redacted input.
+
+### Fixed
+
+- **`registryRepo` kept userinfo.** `https://user:token@registry.example` became `registry:user:token@registry.example`, which sent the credential in the request body and drew a 400 whose message ("with a lower-case host") hid the cause. Userinfo is now dropped, as `canonicalRemote` already did for git remotes.
+- **The `ArtifactDeclaration.path` doc described the pre-0.22.0 registry form.** The type's doc now states the org URL path.
+- **`canonicalRemote` had no doc comment.** Its block sat above `redactRemote`'s and attached to nothing. `describeArtifact`, `describeRegistryArtifact` and `resolveRegistryHost` gain `@param`, `@returns`, `@throws` and `@example`, so the editor hover carries the contract.
+- **The README's registry example used an undefined `storedYaml`.** It now defines it. The README also lists every artifacts export, says the subpath is ESM-only, and states the host and port rules.
+
+*Found by consumer-validate run #5 (tracker `-uluops-sdk-core`) before publish.*
 
 ## [0.21.1] — 2026-11-27
 
@@ -45,7 +47,7 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 - **`@uluops/sdk-core/artifacts`: the shared artifact-declaration functions** (effectiveness-analytics spec v0.4.3 §4.2, D28, D44, D57; checklist P3-2). The tracker (ops-api, migration 106) now stores what each run's agent instances reviewed: a canonical `repo`, a repo-relative `path`, the `hash` at spawn and an optional `revisionOf`. It refuses a non-canonical value with a 400 and never rewrites one, so every writer must compute the same value. These functions are that single implementation; `@uluops/ops-sdk`, `@uluops/core` and `ulu artifact describe` import them.
   - `describeArtifact({ target, kind })` returns the whole declaration. A target it cannot hash (missing, unreadable, a directory over 100,000 files) gets `hash: null` and a `hashError`, which the tracker accepts; it does not throw.
-  - `describeRegistryArtifact` covers a registry definition version: `registry:<host>`, `<type>/<name>@<version>`, sha256 of the raw YAML. This hash is not `computeHash`, which normalizes YAML for the registry's content address.
+  - `describeRegistryArtifact` covers a registry definition version: `registry:<host>`, `<type>/<name>@<version>` (the org URL path from 0.22.0), sha256 of the raw YAML. This hash is not `computeHash`, which normalizes YAML for the registry's content address.
   - `locateRepo` / `canonicalRemote`: every remote spelling (ssh, scp-like, https with credentials, `.git` or not) and every clone and worktree of one remote give one `host/owner/name`. Without a remote, worktrees share one `local:` value.
   - `hashTree`: the `tree:` manifest hash, whose serialization is locked by a golden test because it is a stored contract.
   - `conventionPredecessor`: the D14 versioned-filename convention for `revisionOf`.

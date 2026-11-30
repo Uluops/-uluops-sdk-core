@@ -20,6 +20,8 @@ import {
   canonicalRemote,
   describeArtifact,
   describeRegistryArtifact,
+  registryRepo,
+  ArtifactDescribeError,
   resolveRegistryHost,
   DEFAULT_REGISTRY_HOST,
   REGISTRY_HOST_ENV,
@@ -377,8 +379,29 @@ describe('describeRegistryArtifact', () => {
     });
   });
 
+  it('drops userinfo from a host, so a credential never reaches the stored repo', () => {
+    expect(describeRegistryArtifact({ ...base, host: 'https://user:tok3n@Registry.Example:8443/api' }).repo).toBe('registry:registry.example:8443');
+    expect(registryRepo('deploy@registry.example')).toBe('registry:registry.example');
+  });
+
+  it('a host with no host part throws ArtifactDescribeError naming its source and redacting userinfo', () => {
+    vi.stubEnv('ULUOPS_REGISTRY_HOST', 'https://');
+    expect(() => describeRegistryArtifact(base)).toThrow(ArtifactDescribeError);
+    expect(() => describeRegistryArtifact(base)).toThrow(/ULUOPS_REGISTRY_HOST 'https:\/\/' has no host part/);
+    vi.unstubAllEnvs();
+    expect(() => describeRegistryArtifact({ ...base, host: 'https://u:secret@/' })).toThrow(/^host 'https:\/\/\*\*\*@\/' has no host part/);
+    expect(() => describeRegistryArtifact({ ...base, host: 'https://u:secret@/' })).not.toThrow(/secret/);
+  });
+
+  it('org must be a slug, not an org id or a mixed-case name', () => {
+    for (const org of ['Ulu-Labs', '4e117762-ddbf-4836-8786-65b3a9f1e04b', 'ulu_labs', '-ulu']) {
+      expect(() => describeRegistryArtifact({ ...base, org }), org).toThrow(/is not an org slug/);
+    }
+    expect(describeRegistryArtifact({ ...base, org: 'test-org-2' }).path).toBe('orgs/test-org-2/definitions/agent/docker-validator@3.1.0');
+  });
+
   it('refuses a segment that would change the path shape', () => {
-    for (const [k, v] of [['org', 'a/b'], ['name', '..'], ['type', 'agent\\x'], ['version', ' 1.0.0'], ['org', '.']] as const) {
+    for (const [k, v] of [['org', 'a/b'], ['name', '..'], ['type', 'agent\\x'], ['version', ' 1.0.0'], ['org', '.'], ['name', 'a@b'], ['version', '1.0.0@x']] as const) {
       expect(() => describeRegistryArtifact({ ...base, [k]: v }), `${k}=${JSON.stringify(v)}`).toThrow(/not a single path segment/);
     }
   });

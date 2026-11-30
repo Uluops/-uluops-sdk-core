@@ -20,7 +20,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { ArtifactHashError, hashBytes, hashFile, hashTree, REPO_ROOT_PATH, toRepoPath } from './hash.js';
-import { locateRepo, registryRepo, resolveRegistryHost, type RepoLocation } from './repo.js';
+import { locateRepo, registryRepo, resolveRegistryHost, redactRemote, RepoCanonicalizationError, REGISTRY_HOST_ENV, type RepoLocation } from './repo.js';
 import { conventionPredecessor } from './revision.js';
 import { ARTIFACT_KINDS, type ArtifactDeclaration, type ArtifactKind, type ArtifactKindSource, type ArtifactRole } from './types.js';
 
@@ -85,7 +85,18 @@ function requireString(value: unknown, name: string): void {
   if (typeof value !== 'string' || value.trim().length === 0) throw new ArtifactDescribeError(`${name} is required (a non-empty string)`);
 }
 
-/** The declaration for a file or directory. */
+/**
+ * The declaration for a file or directory. Call it **before the agent starts**: the hash is the
+ * revision at spawn. A target it cannot hash (missing, unreadable, a directory over
+ * `TREE_MAX_FILES`) gets `hash: null` and a `hashError` instead of an exception; the repository
+ * root gets `path: '.'`.
+ *
+ * @throws ArtifactDescribeError for a missing `target`, a `kind` outside `ARTIFACT_KINDS`, or a
+ *   `revisionOf` outside the target's repo or at its root.
+ * @throws RepoCanonicalizationError when the `origin` remote has no `host/owner/name` reading.
+ * @example
+ * const a = await describeArtifact({ target: 'specs/drafts/x-spec-v0_4_3.md', kind: 'spec' });
+ */
 export async function describeArtifact(opts: DescribeArtifactOptions): Promise<ArtifactDeclaration> {
   // Checked here, not only by the types: a JavaScript caller (or a value from a CLI flag or a
   // config file) would otherwise get a raw Node TypeError, or a declaration the tracker 400s later.
@@ -155,49 +166,90 @@ export async function describeArtifact(opts: DescribeArtifactOptions): Promise<A
 
 export interface DescribeRegistryArtifactOptions {
   /**
-   * The registry host; a scheme or path is dropped. Omit it: the default is
+   * The registry host; a scheme, userinfo or path is dropped. Omit it: the default is
    * `resolveRegistryHost()` (`ULUOPS_REGISTRY_HOST`, else `registry.uluops.ai`, D72), which every
    * writer shares. Pass it only to describe a definition from a registry other than the configured one.
    */
   host?: string;
-  /** The owning org's slug (D71): the path is the definition's org URL path. */
+  /** The owning org's slug (D71), e.g. `ulu-labs`: lower-case letters, digits and hyphens. Not the org id. */
   org: string;
   /** Definition type as the registry names it (`agent`, `command`, `workflow`, `pipeline`). */
   type: string;
+  /** The definition's name, as the registry stores it. */
   name: string;
+  /** The definition version, e.g. `1.2.0`. */
   version: string;
-  /** The stored YAML, as stored: hashed raw, not normalized. */
+  /** The stored YAML, as stored: hashed raw, not normalized (not `computeHash`). */
   yaml: string | Uint8Array;
+  /** Defaults to `definition`. */
   kind?: ArtifactKind;
+  /** Defaults to `harness` (the writer, not a caller, chose the kind). */
   kindSource?: ArtifactKindSource;
+  /** Defaults to `primary`. */
   role?: ArtifactRole;
 }
 
-/** A path segment the registry could have produced: no separator, no dot segment, no edge whitespace. */
+/** The org slug grammar the platform creates (lower-case, digits, inner hyphens). */
+const ORG_SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A path segment the registry could have produced: no separator, no `@` (it would make
+ * `name@version` ambiguous), no dot segment, no edge whitespace.
+ */
 function requireSegment(value: string, name: string): string {
   const v = value.normalize('NFC');
-  if (v.includes('/') || v.includes('\\') || v === '.' || v === '..' || v !== v.trim()) {
-    throw new ArtifactDescribeError(`${name} '${v}' is not a single path segment (no '/', no '\\', not '.' or '..', no leading or trailing whitespace)`);
+  if (v.includes('/') || v.includes('\\') || v.includes('@') || v === '.' || v === '..' || v !== v.trim()) {
+    throw new ArtifactDescribeError(`${name} '${v}' is not a single path segment (no '/', '\\' or '@', not '.' or '..', no leading or trailing whitespace)`);
   }
   return v;
 }
 
 /**
- * The declaration for a registry definition version (D57 as amended by D71, D72):
- * `registry:<host>`, path `orgs/<org>/definitions/<type>/<name>@<version>` (so `https://<host>/<path>`
- * is the definition's page, and the org makes it unique: the registry is unique per org), and the
- * sha256 of the stored YAML bytes.
+ * The declaration for a registry definition version (D57 as amended by D71, D72): `registry:<host>`,
+ * path `orgs/<org>/definitions/<type>/<name>@<version>`, and the sha256 of the stored YAML bytes.
+ * The org makes the path unique, because the registry is unique per org. In production,
+ * `https://registry.uluops.ai/<path>` is the definition's page.
+ *
+ * @param opts `org`, `type`, `name`, `version` and `yaml` are required; `host` defaults to
+ *   `resolveRegistryHost()`.
+ * @returns The declaration, `kind: 'definition'` and `kindSource: 'harness'` unless given.
+ * @throws ArtifactDescribeError for a missing field, a field that is not one path segment, an `org`
+ *   that is not a slug, an unknown `kind`, `yaml` that is not a string or bytes, or a host with no
+ *   host part (the message names `host` or `ULUOPS_REGISTRY_HOST`, whichever supplied it).
+ * @example
+ * describeRegistryArtifact({ org: 'ulu-labs', type: 'agent', name: 'dogen-explorer', version: '1.2.0', yaml });
+ * // { kind: 'definition', kindSource: 'harness', repo: 'registry:registry.uluops.ai',
+ * //   path: 'orgs/ulu-labs/definitions/agent/dogen-explorer@1.2.0', hash: 'sha256:…', role: 'primary' }
  */
 export function describeRegistryArtifact(opts: DescribeRegistryArtifactOptions): ArtifactDeclaration {
-  for (const name of ['org', 'type', 'name', 'version'] as const) requireString(opts?.[name], name);
+  if (typeof opts?.org !== 'string' || opts.org.trim().length === 0) {
+    throw new ArtifactDescribeError("org is required (the owning org's slug, e.g. 'ulu-labs')");
+  }
+  for (const name of ['type', 'name', 'version'] as const) requireString(opts[name], name);
   if (opts.host !== undefined) requireString(opts.host, 'host');
   if (typeof opts.yaml !== 'string' && !(opts.yaml instanceof Uint8Array)) throw new ArtifactDescribeError('yaml is required (the stored YAML, as a string or bytes)');
   if (opts.kind !== undefined) requireKind(opts.kind);
-  const [org, type, name, version] = (['org', 'type', 'name', 'version'] as const).map((k) => requireSegment(opts[k], k));
+  const org = requireSegment(opts.org, 'org');
+  const type = requireSegment(opts.type, 'type');
+  const name = requireSegment(opts.name, 'name');
+  const version = requireSegment(opts.version, 'version');
+  if (UUID.test(org) || !ORG_SLUG.test(org)) {
+    throw new ArtifactDescribeError(`org '${org}' is not an org slug (lower-case letters, digits and hyphens, e.g. 'ulu-labs'); pass the slug, not the org id`);
+  }
+  const source = opts.host !== undefined ? 'host' : REGISTRY_HOST_ENV;
+  const rawHost = opts.host ?? resolveRegistryHost();
+  let repo: string;
+  try {
+    repo = registryRepo(rawHost);
+  } catch (e) {
+    if (!(e instanceof RepoCanonicalizationError)) throw e;
+    throw new ArtifactDescribeError(`${source} '${redactRemote(rawHost.trim())}' has no host part (expected a host such as registry.uluops.ai or localhost:3002)`);
+  }
   return {
     kind: opts.kind ?? 'definition',
     kindSource: opts.kindSource ?? 'harness',
-    repo: registryRepo(opts.host ?? resolveRegistryHost()),
+    repo,
     path: `orgs/${org}/definitions/${type}/${name}@${version}`,
     hash: hashBytes(opts.yaml),
     role: opts.role ?? 'primary',

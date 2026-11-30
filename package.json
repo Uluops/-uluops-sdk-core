@@ -1,7 +1,7 @@
 {
   "name": "@uluops/sdk-core",
   "version": "0.22.0",
-  "description": "Shared infrastructure for UluOps SDKs, including the canonical content-addressing (hash parity) implementation shared with the registry API and @uluops/core",
+  "description": "Shared infrastructure for UluOps SDKs: HTTP client, auth, errors, config, the canonical content-addressing (hash parity) implementation, the decision register, and the artifact-declaration builders every tracker writer uses",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -43,6 +43,7 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "CHANGELOG.md",
+    "README.md",
     "LICENSE"
   ],
   "scripts": {
