@@ -6,11 +6,12 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ### Added
 
-- **`forwardedFor` on `HttpClientConfig`** (mcp-uluops-ai P1a-0-1, spec §6.2). A server that calls the API for a user (the remote MCP host) passes the user's IPv4 address; it is sent as `X-Forwarded-For` on every request, so the API's per-address limits key per caller. Validated with `net.isIPv4`: an IPv6 address, a list, or anything else throws at construction.
+- **`forwardedFor` on `HttpClientConfig`** (mcp-uluops-ai P1a-0-1, spec §6.2). A server that calls the API for a user (the remote MCP host) passes the user's IPv4 address; it is sent as `X-Forwarded-For` on every request, so the API's per-address limits key per caller. Validated with `net.isIPv4`: an IPv6 address (including `::ffff:` mapped), a list, a leading zero, whitespace, or anything else throws `ValidationError` at construction, the type every other client-side refusal here uses.
 
 ### Changed
 
 - **A caller-supplied `X-Forwarded-For` is refused.** In `defaultHeaders` it throws at construction; in per-request `headers` it throws `ValidationError` before sending, on `request`, `requestRaw`, `requestBinary` and `requestStream` alike (the check sits where per-request headers meet the defaults). Breaking for any caller that set the header by hand; `forwardedFor` replaces it.
+- **Endpoints whose path does not survive URL parsing are refused** (review run #6). The URL parser strips tab and newline anywhere and space at the ends before it resolves dot segments, so `/defs/.\t.` or `/defs/.. ` passed the dot-segment check and landed a segment up. The joined URL is now parsed and must keep every `/` the base and endpoint contributed, so a raw `\` (which the parser turns into `/`) is refused too. A segment with malformed percent-encoding (`%ZZ`) is refused rather than checked as raw text. Encoded arguments are unaffected: `encodeURIComponent` turns all of these into escapes.
 - **Endpoints with a dot segment are refused** (R4-L13). An id or name argument of `.` or `..`, percent-encoded or not, or one containing `/..` (`encodeURIComponent('a/..')`), throws `ValidationError` before a URL is built. `encodeURIComponent('..')` is `..`, which URL normalization resolves, moving the request up one segment. Dots elsewhere (`v1.2.0`, `...`, `.hidden`) and in the query string are unaffected.
 
 ### Fixed

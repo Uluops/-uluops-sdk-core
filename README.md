@@ -166,8 +166,9 @@ const client = new HttpClient({
 ```
 
 `X-Forwarded-For` can only be set through `forwardedFor`. The client refuses it in `defaultHeaders` and in every
-per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment, encoded or not.
-Both throw `ValidationError` before anything is sent.
+per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment (encoded or not) or that URL parsing would change
+(tab, newline, edge spaces, raw `\`, malformed escapes). All throw `ValidationError` before anything is sent; so does an invalid
+`forwardedFor` at construction.
 
 #### Request Methods
 

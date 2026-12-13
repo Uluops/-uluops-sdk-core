@@ -273,7 +273,10 @@ export class HttpClient {
     HttpClient.validateHeaders(config.defaultHeaders);
     HttpClient.refuseForwardedFor(config.defaultHeaders);
     if (config.forwardedFor !== undefined && !isIPv4(config.forwardedFor)) {
-      throw new Error('Invalid forwardedFor: must be a dotted-quad IPv4 address');
+      // ValidationError like every other client-side refusal here, and like ApiKeyAuth's refusal
+      // of a malformed key (auth-strategy.ts): status 400 with no request made is the existing
+      // convention for "the SDK refused your input" (review run #6, STR-INC/L).
+      throw new ValidationError('Invalid forwardedFor: must be a dotted-quad IPv4 address');
     }
     this.defaultHeaders = {
       'Content-Type': 'application/json',
@@ -1470,7 +1473,9 @@ export class HttpClient {
       try {
         seg = decodeURIComponent(raw);
       } catch {
-        seg = raw;
+        // Fail closed: a segment that does not decode cannot be checked for an encoded `/..`,
+        // and a lenient hop downstream may still decode its valid escapes (review run #6).
+        throw new ValidationError('Invalid path argument: malformed percent-encoding');
       }
       if (seg === '.' || seg === '..' || /(^|[/\\])\.\.?([/\\]|$)/.test(seg)) {
         throw new ValidationError('Invalid path argument: dot segments (. or ..) are not allowed');
@@ -1485,7 +1490,25 @@ export class HttpClient {
     HttpClient.refuseDotSegments(endpoint);
     const normalizedBase = base.replace(/\/$/, '');
     const normalizedPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-    return `${normalizedBase}${normalizedPath}`;
+    const joined = `${normalizedBase}${normalizedPath}`;
+    HttpClient.refuseResolvedPathChange(normalizedBase, normalizedPath, joined);
+    return joined;
+  }
+
+  /**
+   * The URL parser removes tab and newline anywhere and C0/space at the ends BEFORE it resolves
+   * dot segments, so `/defs/.\t.` or `/defs/.. ` passes `refuseDotSegments` and still lands a
+   * segment up (review run #6, SEM-COM/M). Rather than re-implement the parser, parse and compare:
+   * the resolved path must keep every `/` the base and endpoint contributed. Dot resolution
+   * removes at least one; a raw `\` (which the parser turns into `/`) adds one. Either refuses.
+   */
+  private static refuseResolvedPathChange(base: string, path: string, joined: string): void {
+    const slashes = (p: string) => (p.match(/\//g) ?? []).length;
+    const endpointPath = path.split(/[?#]/, 1)[0] ?? '';
+    const expected = slashes(new URL(base).pathname.replace(/\/$/, '')) + slashes(endpointPath);
+    if (slashes(new URL(joined).pathname) !== expected) {
+      throw new ValidationError('Invalid path argument: the path does not survive URL parsing unchanged');
+    }
   }
 
   /**
