@@ -37,7 +37,9 @@ const CREDENTIAL_VALUE_PATTERNS: RegExp[] = [
   // generateApiKey: randomBytes(24).toString('base64url')), so it includes '-' and '_'. Until
   // 0.24.0 this matched ulr_ only and [a-zA-Z0-9]{20,}: a key with '-' or '_' in its first 20
   // characters (about 47% of keys) did not match at all and passed through whole.
-  /(?:ulr|uloa|ulor|ulsvc)_[A-Za-z0-9_-]{20,}/g,
+  // The width is 16, not 20: MIN_API_KEY_LENGTH (20) counts the 4-char prefix, so ApiKeyAuth
+  // accepts a 16-char body, and ops-mcp's redactCredentials already uses 16.
+  /(?:ulr|uloa|ulor|ulsvc)_[A-Za-z0-9_-]{16,}/g,
   // Token/secret/password assignments with values
   /(?:token|secret|password|passwd)\s*[:=]\s*\S+/gi,
   // Stack traces (internal implementation details)

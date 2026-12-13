@@ -15,7 +15,7 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ### Fixed
 
-- **`sanitizeString` let about half of bare `ulr_` keys through.** Keys are `ulr_` + 32 base64url characters, but the pattern was `ulr_[a-zA-Z0-9]{20,}`: a key with `-` or `_` in its first 20 characters (about 47% of keys) did not match and passed through whole. It now matches `[A-Za-z0-9_-]{20,}`.
+- **`sanitizeString` let about half of bare `ulr_` keys through.** Keys are `ulr_` + 32 base64url characters, but the pattern was `ulr_[a-zA-Z0-9]{20,}`: a key with `-` or `_` in its first 20 characters (about 47% of keys) did not match and passed through whole. It now matches `[A-Za-z0-9_-]{16,}`: 16, because `MIN_API_KEY_LENGTH` (20) counts the prefix, so the shortest key `ApiKeyAuth` accepts has a 16-character body, which `{20,}` also missed.
 - **Bare delegated tokens are redacted** (SA-M3): `uloa_`, `ulor_` and `ulsvc_` join `ulr_` in the same pattern. Before, they were redacted only in the `Bearer`/`authorization`/`token=` forms.
 
 ## [0.23.0] — 2026-11-30

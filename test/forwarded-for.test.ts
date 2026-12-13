@@ -104,6 +104,12 @@ describe('bare-token redaction (P1a-0-3)', () => {
     expect(out).toContain('[REDACTED]');
   });
 
+  it('redacts the shortest key ApiKeyAuth accepts (MIN_API_KEY_LENGTH 20 = prefix + 16)', () => {
+    const shortest = 'ulr_Ab3-dEf_GhIjKlMn';
+    expect(shortest).toHaveLength(20);
+    expect(sanitizeString(`bad ${shortest} key`)).toBe('bad [REDACTED] key');
+  });
+
   it('still redacts the alphanumeric ulr_ form and the Bearer / authorization / token= forms', () => {
     expect(sanitizeString('key ulr_abcdefghijklmnopqrstuvwxyz')).not.toContain('ulr_abcdef');
     expect(sanitizeString('Bearer abc.def-ghi')).not.toContain('abc.def');
