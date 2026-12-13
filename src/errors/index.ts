@@ -1,6 +1,7 @@
 export {
   SdkApiError,
   ValidationError,
+  ClientRefusedError,
   UnauthorizedError,
   ForbiddenError,
   NotFoundError,
@@ -15,6 +16,7 @@ export {
   createErrorFromStatus,
   isSdkApiError,
   isValidationError,
+  isClientRefusedError,
   isUnauthorizedError,
   isForbiddenError,
   isNotFoundError,

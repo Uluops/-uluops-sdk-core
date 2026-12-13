@@ -10,7 +10,7 @@
 import type { FetchClient } from './fetch-adapter.js';
 import type { ConcreteAuthType } from './security-events.js';
 import { API_KEY_PREFIX, MIN_API_KEY_LENGTH } from '../config/constants.js';
-import { ValidationError, UnauthorizedError } from '../errors/errors.js';
+import { ClientRefusedError, UnauthorizedError } from '../errors/errors.js';
 
 /**
  * Authentication strategy interface.
@@ -63,16 +63,16 @@ const API_KEY_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export class ApiKeyAuth implements AuthStrategy {
   constructor(private readonly apiKey: string) {
     if (!apiKey) {
-      throw new ValidationError('API key is required', { field: 'apiKey' });
+      throw new ClientRefusedError('API key is required', { field: 'apiKey' });
     }
     if (!apiKey.startsWith(API_KEY_PREFIX)) {
-      throw new ValidationError(`Invalid API key format. Expected prefix: ${API_KEY_PREFIX}`, { field: 'apiKey' });
+      throw new ClientRefusedError(`Invalid API key format. Expected prefix: ${API_KEY_PREFIX}`, { field: 'apiKey' });
     }
     if (apiKey.length < MIN_API_KEY_LENGTH) {
-      throw new ValidationError(`Invalid API key format. Key too short (min ${MIN_API_KEY_LENGTH} chars)`, { field: 'apiKey', minLength: MIN_API_KEY_LENGTH });
+      throw new ClientRefusedError(`Invalid API key format. Key too short (min ${MIN_API_KEY_LENGTH} chars)`, { field: 'apiKey', minLength: MIN_API_KEY_LENGTH });
     }
     if (!API_KEY_PATTERN.test(apiKey)) {
-      throw new ValidationError('Invalid API key format. Key contains invalid characters', { field: 'apiKey' });
+      throw new ClientRefusedError('Invalid API key format. Key contains invalid characters', { field: 'apiKey' });
     }
   }
 
@@ -129,7 +129,7 @@ export class JwtSessionAuth implements AuthStrategy {
     if (initialToken !== undefined) {
       // Accept any non-empty string — the server may issue JWTs or opaque tokens
       if (typeof initialToken !== 'string' || initialToken.length === 0) {
-        throw new ValidationError(
+        throw new ClientRefusedError(
           'Invalid session token: must be a non-empty string.',
           { field: 'sessionToken' }
         );
@@ -262,10 +262,10 @@ export function createAuthStrategy(config: AuthConfig): AuthStrategy {
     return new JwtSessionAuth(config.httpClient, { email: config.email, password: config.password }, config.onTokenRefresh, undefined, clearCreds);
   }
 
-  throw new Error(
+  throw new ClientRefusedError(
     'No valid credentials provided. ' +
     'Set ULUOPS_API_KEY env var, or pass one of: apiKey, sessionToken, or email/password to the constructor. ' +
     'Priority: apiKey > sessionToken > email/password. ' +
-    'Generate an API key at https://console.uluops.com/settings/api-keys'
+    'Generate an API key at https://app.uluops.ai/settings/api-keys'
   );
 }

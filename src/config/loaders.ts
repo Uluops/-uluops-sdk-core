@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { config as loadDotenv } from 'dotenv';
 import { CONFIG_PATHS, API_KEY_PREFIX, MIN_API_KEY_LENGTH } from './constants.js';
-import { ValidationError } from '../errors/errors.js';
+import { ClientRefusedError } from '../errors/errors.js';
 import { createLogger } from '../utils/logger.js';
 
 // Config credential-load anomalies are routed through the SDK logger rather
@@ -330,7 +330,7 @@ export function loadConfig(options: {
     ?? options.defaults?.baseUrl;
 
   if (!baseUrl) {
-    throw new Error(
+    throw new ClientRefusedError(
       'No base URL configured. Provide baseUrl via options, environment variable, or defaults.'
     );
   }
@@ -383,7 +383,7 @@ export function validateCredentials(credentials: Credentials): void {
   const hasPassword = !!credentials.email && !!credentials.password;
 
   if (!hasApiKey && !hasSession && !hasPassword) {
-    throw new ValidationError(
+    throw new ClientRefusedError(
       'No credentials found. Set ULUOPS_API_KEY environment variable, ' +
         'provide apiKey in constructor, or use email/password.',
       { field: 'credentials' }

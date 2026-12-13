@@ -72,12 +72,35 @@ export class SdkApiError extends Error {
 }
 
 /**
- * 400 Bad Request - Validation errors
+ * Invalid input: the API answered 400, or (as the subclass {@link ClientRefusedError}) the SDK
+ * refused the input before sending anything. Catch `ValidationError` to handle both; check
+ * {@link isClientRefusedError} first to tell them apart.
  */
 export class ValidationError extends SdkApiError {
   constructor(message: string, details?: Record<string, unknown>, requestId?: string, code?: string) {
     super(HTTP_STATUS.BAD_REQUEST, message, code ?? ERROR_CODES.VALIDATION_ERROR, details, requestId);
     this.name = 'ValidationError';
+  }
+}
+
+/**
+ * The SDK declined before any request was sent: configuration that is malformed (`baseUrl`,
+ * header, `forwardedFor`, `timeout`, credential format) or missing (no credentials, no base URL),
+ * or an endpoint path that would not reach the intended resource. Nothing reached the network, so
+ * there is no `requestId`.
+ *
+ * Code `CLIENT_REFUSED`. It extends `ValidationError`, so `isValidationError` and
+ * `instanceof ValidationError` still match it, and `statusCode` is 400: the status the request
+ * would have been, not one a server sent. To tell "never sent" from "sent and rejected", use
+ * {@link isClientRefusedError}, or `name === 'ClientRefusedError'` where two sdk-core copies make
+ * `instanceof` unreliable. Not `statusCode`, and not `code` alone: `createErrorFromStatus` keeps
+ * a server's own `code`, so a response could carry `CLIENT_REFUSED` too; only this constructor
+ * sets the name.
+ */
+export class ClientRefusedError extends ValidationError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super(message, details, undefined, ERROR_CODES.CLIENT_REFUSED);
+    this.name = 'ClientRefusedError';
   }
 }
 
@@ -362,6 +385,14 @@ export function isSdkApiError(error: unknown): error is SdkApiError {
  */
 export function isValidationError(error: unknown): error is ValidationError {
   return error instanceof ValidationError;
+}
+
+/**
+ * Type guard for ClientRefusedError: the SDK refused the input and sent nothing.
+ * Also true of `isValidationError`, so test this one first when both are handled.
+ */
+export function isClientRefusedError(error: unknown): error is ClientRefusedError {
+  return error instanceof ClientRefusedError;
 }
 
 /**

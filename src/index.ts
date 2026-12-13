@@ -25,6 +25,7 @@ export type {
 export {
   SdkApiError,
   ValidationError,
+  ClientRefusedError,
   UnauthorizedError,
   ForbiddenError,
   NotFoundError,
@@ -39,6 +40,7 @@ export {
   createErrorFromStatus,
   isSdkApiError,
   isValidationError,
+  isClientRefusedError,
   isUnauthorizedError,
   isForbiddenError,
   isNotFoundError,
@@ -70,6 +72,7 @@ export {
 export {
   SDK_CORE_VERSION,
   DEFAULT_TIMEOUT,
+  MAX_TIMEOUT_MS,
   DEFAULT_RETRY_COUNT,
   BACKOFF_BASE_MS,
   MAX_BACKOFF_MS,

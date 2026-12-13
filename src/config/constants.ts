@@ -14,6 +14,12 @@ export { SDK_CORE_VERSION } from './generated-version.js';
 export const DEFAULT_TIMEOUT = 30000;
 
 /**
+ * Largest timeout `HttpClient` accepts, in milliseconds (2^31-1, about 24.8 days). Node's
+ * `setTimeout` turns any longer delay into 1 ms, which would abort every request at once.
+ */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
  * Default retry count for transient errors
  */
 export const DEFAULT_RETRY_COUNT = 3;
@@ -95,6 +101,7 @@ export const RETRYABLE_STATUS_CODES = new Set([
 export const ERROR_CODES = {
   BAD_REQUEST: 'BAD_REQUEST',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
+  CLIENT_REFUSED: 'CLIENT_REFUSED',
   UNAUTHORIZED: 'UNAUTHORIZED',
   FORBIDDEN: 'FORBIDDEN',
   NOT_FOUND: 'NOT_FOUND',

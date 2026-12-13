@@ -146,7 +146,7 @@ const client = new HttpClient({
 
   // Optional
   authBaseUrl: 'https://auth.example.com', // Separate auth endpoint URL
-  timeout: 30000,                          // Request timeout in ms (default: 30000)
+  timeout: 30000,                          // Request timeout in ms (default: 30000; > 0 and <= MAX_TIMEOUT_MS)
   retries: 3,                              // Max retry attempts (default: 3)
   debug: false,                            // Enable debug logging
   defaultHeaders: { 'X-Custom': 'value' }, // Extra default headers
@@ -167,8 +167,11 @@ const client = new HttpClient({
 
 `X-Forwarded-For` can only be set through `forwardedFor`. The client refuses it in `defaultHeaders` and in every
 per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment (encoded or not) or that URL parsing would change
-(tab, newline, edge spaces, raw `\`, malformed escapes). All throw `ValidationError` before anything is sent; so does an invalid
-`forwardedFor` at construction.
+(tab, newline, edge spaces, raw `\`, malformed escapes). All throw `ClientRefusedError` before anything is sent. So does
+any invalid configuration at construction: a `baseUrl` that is not an absolute URL, carries `user:pass@`, or uses HTTP for a
+host that is not loopback or an RFC1918 IPv4 literal; a malformed `defaultHeaders` name or value; a `forwardedFor` that
+is not dotted-quad IPv4; a `timeout` that is not greater than 0 and at most `MAX_TIMEOUT_MS` (2^31-1, Node's timer limit);
+and missing or malformed credentials.
 
 #### Request Methods
 
@@ -327,14 +330,15 @@ strategy.getType(); // 'api_key'
 
 ### Errors
 
-All API errors extend `SdkApiError` and include `statusCode`, `code`, `message`, `details`, and `requestId`.
+Every SDK error extends `SdkApiError` and carries `statusCode`, `code`, `message` and `details`, plus `requestId` when the API answered.
 The typed subclasses keep the server's specific `code` and `details` (400, 404, 409, 422, 429; `NOT_FOUND` / `CONFLICT` only when the server sends none). `ServiceUnavailableError` (502–504) keeps `details`, with `code` always `SERVICE_UNAVAILABLE`. `isRetryable()` is false when `details.retryable === false`. The request ID comes from `x-request-id`, else the error body. After an uncertain write, read the state before retrying.
 
 #### Error Classes
 
 | Error | Status | When It Happens |
 |-------|--------|-----------------|
-| `ValidationError` | 400 | Invalid request data |
+| `ValidationError` | 400 | The API rejected the request data |
+| `ClientRefusedError` | 400 (not sent) | The SDK refused the input and sent nothing: bad configuration, credentials, endpoint path or `X-Forwarded-For` header. Code `CLIENT_REFUSED`, no `requestId`. A `ValidationError` subclass, so `isValidationError` matches it too; use `isClientRefusedError` to tell the two apart |
 | `UnauthorizedError` | 401 | Missing or invalid credentials |
 | `ForbiddenError` | 403 | Valid credentials but insufficient permissions |
 | `NotFoundError` | 404 | Resource doesn't exist |
@@ -363,6 +367,7 @@ error.isRetryable();            // false
 ```typescript
 import {
   isSdkApiError,
+  isClientRefusedError,
   isValidationError,
   isNotFoundError,
   isConflictError,
@@ -372,7 +377,11 @@ import {
   isRedirectError,
 } from '@uluops/sdk-core/errors';
 
-if (isSdkApiError(error)) {
+if (isClientRefusedError(error)) {
+  // nothing was sent; fix the input
+} else if (isValidationError(error)) {
+  // the API answered 400
+} else if (isSdkApiError(error)) {
   console.log(error.code, error.statusCode);
 }
 ```
@@ -435,7 +444,7 @@ const config: SdkConfig = loadConfig({
 ```typescript
 import { validateCredentials, isApiKey, API_KEY_PREFIX } from '@uluops/sdk-core/config';
 
-// Throws ValidationError if no credentials found
+// Throws ClientRefusedError if no credentials found
 validateCredentials({ apiKey: process.env.MY_API_KEY });
 
 // Check API key format. Enforces the ulr_ prefix AND the minimum length
@@ -528,7 +537,15 @@ sanitizeForDisplay({ apiKey: 'ulr_...', name: 'safe' });
 // Sanitize a string (redacts credential values in free-form text)
 sanitizeString('Login failed with apiKey=ulr_abc123def456');
 // 'Login failed with [REDACTED]'
+
+// Bare tokens are redacted too, without a key name in front
+sanitizeString('Key ulr_Ab-9_xYz0123456789ab rejected');
+// 'Key [REDACTED] rejected'
 ```
+
+A bare token is one of the prefixes `ulr_` (API key), `uloa_`, `ulor_` or `ulsvc_` (delegated tokens) followed by at
+least 16 base64url characters (`A-Z a-z 0-9 _ -`). Sixteen is the body of the shortest key `ApiKeyAuth` accepts. A
+shorter run after a prefix is left as it is.
 
 #### Retry with Backoff
 
@@ -726,6 +743,7 @@ export {
   SdkApiError as MyApiError,
   isSdkApiError as isMyApiError,
   ValidationError,
+  ClientRefusedError,
   NotFoundError,
   // ... all other errors
 } from '@uluops/sdk-core/errors';

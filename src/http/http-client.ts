@@ -36,6 +36,7 @@ import { parseResponseContext, attachResponseContext, type WithResponseContext }
 import { isIP, isIPv4 } from 'node:net';
 import {
   DEFAULT_TIMEOUT,
+  MAX_TIMEOUT_MS,
   DEFAULT_RETRY_COUNT,
   BACKOFF_BASE_MS,
   MAX_BACKOFF_MS,
@@ -51,7 +52,7 @@ import {
   UnauthorizedError,
   RateLimitError,
   ServiceUnavailableError,
-  ValidationError,
+  ClientRefusedError,
 } from '../errors/errors.js';
 import { createAuthStrategy, type AuthStrategy, type AuthConfig } from './auth-strategy.js';
 import type { FetchClient } from './fetch-adapter.js';
@@ -83,7 +84,10 @@ export interface HttpClientConfig {
   sdkVersion: string;
   /** Logger prefix (e.g., '[ops-sdk:http]') */
   loggerPrefix: string;
-  /** Request timeout in ms */
+  /**
+   * Request timeout in ms (default 30000). Must be greater than 0 and at most `MAX_TIMEOUT_MS`
+   * (2^31-1); anything else, including NaN and Infinity, throws `ClientRefusedError` at construction.
+   */
   timeout?: number;
   /** Total attempts per request, not re-tries (default 3: one try plus up to two retries). Floored at 1. */
   retries?: number;
@@ -256,6 +260,12 @@ export class HttpClient {
   private readonly onRetry?: (info: { attempt: number; maxAttempts: number; error: Error; delayMs: number }) => void;
   private readonly onSecurityEvent?: SecurityEventHandler;
 
+  /**
+   * @throws {ClientRefusedError} If `baseUrl` or `authBaseUrl` is not an absolute URL, carries
+   *   user credentials, or uses HTTP for a non-loopback, non-RFC1918 host; if a `defaultHeaders`
+   *   name or value is malformed or sets `X-Forwarded-For`; if `forwardedFor` is not a dotted-quad
+   *   IPv4 address; if `timeout` is out of range; or if the credentials are missing or malformed.
+   */
   constructor(config: HttpClientConfig) {
     this.logger = createLogger(config.loggerPrefix, config.debug ?? false);
     this.retries = config.retries ?? DEFAULT_RETRY_COUNT;
@@ -270,13 +280,21 @@ export class HttpClient {
       HttpClient.validateBaseUrl(this.authBaseUrl);
     }
     this.timeout = config.timeout ?? DEFAULT_TIMEOUT;
+    // Node's setTimeout turns a delay of 0 or less, above 2^31-1, NaN or Infinity into 1 ms, so any
+    // of them aborts every request at once with a TimeoutError naming a time that was never waited
+    // (consumer-validate run #7 found -1 accepted). Refuse them here, where the cause is visible.
+    // The comparison coerces as before: a numeric string from a JS caller still works, and a value
+    // between 0 and 1 runs as 1 ms, which is what it asked for give or take the timer's floor.
+    if (!(this.timeout > 0 && this.timeout <= MAX_TIMEOUT_MS)) {
+      throw new ClientRefusedError(
+        `Invalid timeout: ${String(config.timeout)} (expected milliseconds greater than 0 and at most ${MAX_TIMEOUT_MS})`,
+        { field: 'timeout' }
+      );
+    }
     HttpClient.validateHeaders(config.defaultHeaders);
     HttpClient.refuseForwardedFor(config.defaultHeaders);
     if (config.forwardedFor !== undefined && !isIPv4(config.forwardedFor)) {
-      // ValidationError like every other client-side refusal here, and like ApiKeyAuth's refusal
-      // of a malformed key (auth-strategy.ts): status 400 with no request made is the existing
-      // convention for "the SDK refused your input" (review run #6, STR-INC/L).
-      throw new ValidationError('Invalid forwardedFor: must be a dotted-quad IPv4 address');
+      throw new ClientRefusedError('Invalid forwardedFor: must be a dotted-quad IPv4 address', { field: 'forwardedFor' });
     }
     this.defaultHeaders = {
       'Content-Type': 'application/json',
@@ -372,6 +390,10 @@ export class HttpClient {
    *
    * **204 No Content:** Returns `undefined as T`. Callers expecting a 204
    * should type as `request<void>(...)` or handle the undefined case.
+   *
+   * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
+   *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
+   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
    */
   request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', endpoint: string, data: object | undefined, options: RequestOptions & { withResponseContext: true }): Promise<WithResponseContext<T>>;
   request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', endpoint: string, data?: object, options?: RequestOptions & { withResponseContext?: false }): Promise<T>;
@@ -888,6 +910,10 @@ export class HttpClient {
    *
    * Use this only for endpoints that return non-standard response envelopes.
    * For standard API calls, prefer {@link request} which includes all resilience features.
+   *
+   * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
+   *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
+   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
    */
   async requestRaw<T>(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -929,6 +955,10 @@ export class HttpClient {
    *
    * Use this only for binary downloads (e.g., avatar images).
    * For standard API calls, prefer {@link request} which includes all resilience features.
+   *
+   * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
+   *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
+   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
    */
   async requestBinary(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -971,6 +1001,10 @@ export class HttpClient {
    *   participates in the fetch for its full lifecycle. Callers that pipe the
    *   body onward (e.g. a BFF passthrough) should abort it from an idle
    *   watchdog.
+   *
+   * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
+   *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
+   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
    */
   async requestStream(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -1376,7 +1410,7 @@ export class HttpClient {
       // pre-existing NetworkError.message). Fail fast with a clear message rather
       // than silently stripping something the caller might be relying on.
       if (parsed.username || parsed.password) {
-        throw new Error(
+        throw new ClientRefusedError(
           'baseUrl must not contain embedded user credentials (user:password@host). ' +
           'Authenticate with the apiKey, sessionToken, or email/password options instead.'
         );
@@ -1394,14 +1428,14 @@ export class HttpClient {
           /^172\.(1[6-9]|2\d|3[01])\./.test(host)
         );
       if (!isLoopback && !isPrivateIp) {
-        throw new Error(
+        throw new ClientRefusedError(
           `baseUrl must use HTTPS for non-loopback targets (got ${parsed.protocol}//${parsed.hostname}). ` +
           `HTTP is only allowed for localhost/127.0.0.1/[::1] and IPv4 literals in RFC1918 ranges.`
         );
       }
     } catch (e) {
       if (e instanceof TypeError) {
-        throw new Error(`Invalid baseUrl: ${url} (expected an absolute URL such as https://api.uluops.ai/api/v1)`);
+        throw new ClientRefusedError(`Invalid baseUrl: ${url} (expected an absolute URL such as https://api.uluops.ai/api/v1)`);
       }
       throw e;
     }
@@ -1410,9 +1444,9 @@ export class HttpClient {
   /**
    * Validate header names and values against RFC 7230 to reject CR/LF/NUL
    * injection (request smuggling) and out-of-spec characters. Applied to
-   * consumer-supplied `defaultHeaders` at construction; per-request `headers`
-   * passed to individual fetch methods are still validated by the underlying
-   * fetch implementation, but defenders should also sanitize at the caller.
+   * consumer-supplied `defaultHeaders` at construction. Per-request `headers`
+   * are not checked here: fetch rejects malformed ones itself, and
+   * `mergeRequestHeaders` refuses `X-Forwarded-For` among them.
    *
    * RFC 7230 §3.2.6 — header name is `1*tchar`; value is VCHAR/obs-text.
    * CR (0x0D), LF (0x0A), and NUL (0x00) are explicitly forbidden in both.
@@ -1423,15 +1457,15 @@ export class HttpClient {
     const forbiddenValueChars = /[\r\n\0]/;
     for (const [name, value] of Object.entries(headers)) {
       if (typeof name !== 'string' || typeof value !== 'string') {
-        throw new Error(`Invalid header: name and value must be strings`);
+        throw new ClientRefusedError(`Invalid header: name and value must be strings`);
       }
       if (!tchar.test(name)) {
-        throw new Error(
+        throw new ClientRefusedError(
           `Invalid header name "${name}": must match RFC 7230 tchar (alphanumeric and !#$%&'*+-.^_\`|~)`
         );
       }
       if (forbiddenValueChars.test(value)) {
-        throw new Error(
+        throw new ClientRefusedError(
           `Invalid header value for "${name}": CR, LF, and NUL characters are forbidden (header smuggling prevention)`
         );
       }
@@ -1453,7 +1487,7 @@ export class HttpClient {
     if (!headers) return;
     for (const name of Object.keys(headers)) {
       if (name.toLowerCase() === 'x-forwarded-for') {
-        throw new ValidationError(
+        throw new ClientRefusedError(
           'X-Forwarded-For cannot be set as a header; use the client\'s forwardedFor option'
         );
       }
@@ -1475,10 +1509,10 @@ export class HttpClient {
       } catch {
         // Fail closed: a segment that does not decode cannot be checked for an encoded `/..`,
         // and a lenient hop downstream may still decode its valid escapes (review run #6).
-        throw new ValidationError('Invalid path argument: malformed percent-encoding');
+        throw new ClientRefusedError('Invalid path argument: malformed percent-encoding');
       }
       if (seg === '.' || seg === '..' || /(^|[/\\])\.\.?([/\\]|$)/.test(seg)) {
-        throw new ValidationError('Invalid path argument: dot segments (. or ..) are not allowed');
+        throw new ClientRefusedError('Invalid path argument: dot segments (. or ..) are not allowed');
       }
     }
   }
@@ -1507,7 +1541,7 @@ export class HttpClient {
     const endpointPath = path.split(/[?#]/, 1)[0] ?? '';
     const expected = slashes(new URL(base).pathname.replace(/\/$/, '')) + slashes(endpointPath);
     if (slashes(new URL(joined).pathname) !== expected) {
-      throw new ValidationError('Invalid path argument: the path does not survive URL parsing unchanged');
+      throw new ClientRefusedError('Invalid path argument: the path does not survive URL parsing unchanged');
     }
   }
 
