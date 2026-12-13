@@ -4,6 +4,8 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-13
+
 ### Added
 
 - **`ClientRefusedError`, `isClientRefusedError` and `ERROR_CODES.CLIENT_REFUSED`** (consumer-validate run #7). The SDK refused caller input and sent nothing. It extends `ValidationError`, so existing `isValidationError` catches still match it, and keeps `statusCode` 400; `code` is `CLIENT_REFUSED`, there is no `requestId`, and `isClientRefusedError` (or `name === 'ClientRefusedError'` across two sdk-core copies) tells it from a 400 the API sent. Not `code` alone: `createErrorFromStatus` keeps a server's own code. Before, a refusal was a `ValidationError` with a synthetic 400 and no request id, the same shape as a server rejection, so a consumer could not tell sent-and-rejected from never-sent without matching the message. ops-mcp reported these refusals as API rejections for that reason.
