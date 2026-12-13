@@ -4,6 +4,20 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`forwardedFor` on `HttpClientConfig`** (mcp-uluops-ai P1a-0-1, spec §6.2). A server that calls the API for a user (the remote MCP host) passes the user's IPv4 address; it is sent as `X-Forwarded-For` on every request, so the API's per-address limits key per caller. Validated with `net.isIPv4`: an IPv6 address, a list, or anything else throws at construction.
+
+### Changed
+
+- **A caller-supplied `X-Forwarded-For` is refused.** In `defaultHeaders` it throws at construction; in per-request `headers` it throws `ValidationError` before sending, on `request`, `requestRaw`, `requestBinary` and `requestStream` alike (the check sits where per-request headers meet the defaults). Breaking for any caller that set the header by hand; `forwardedFor` replaces it.
+- **Endpoints with a dot segment are refused** (R4-L13). An id or name argument of `.` or `..`, percent-encoded or not, or one containing `/..` (`encodeURIComponent('a/..')`), throws `ValidationError` before a URL is built. `encodeURIComponent('..')` is `..`, which URL normalization resolves, moving the request up one segment. Dots elsewhere (`v1.2.0`, `...`, `.hidden`) and in the query string are unaffected.
+
+### Fixed
+
+- **`sanitizeString` let about half of bare `ulr_` keys through.** Keys are `ulr_` + 32 base64url characters, but the pattern was `ulr_[a-zA-Z0-9]{20,}`: a key with `-` or `_` in its first 20 characters (about 47% of keys) did not match and passed through whole. It now matches `[A-Za-z0-9_-]{20,}`.
+- **Bare delegated tokens are redacted** (SA-M3): `uloa_`, `ulor_` and `ulsvc_` join `ulr_` in the same pattern. Before, they were redacted only in the `Bearer`/`authorization`/`token=` forms.
+
 ## [0.23.0] — 2026-11-30
 
 ### Added

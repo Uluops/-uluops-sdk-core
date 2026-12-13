@@ -33,7 +33,7 @@ import { parseResponseContext, attachResponseContext, type WithResponseContext }
  * change is needed before that split.
  */
 
-import { isIP } from 'node:net';
+import { isIP, isIPv4 } from 'node:net';
 import {
   DEFAULT_TIMEOUT,
   DEFAULT_RETRY_COUNT,
@@ -51,6 +51,7 @@ import {
   UnauthorizedError,
   RateLimitError,
   ServiceUnavailableError,
+  ValidationError,
 } from '../errors/errors.js';
 import { createAuthStrategy, type AuthStrategy, type AuthConfig } from './auth-strategy.js';
 import type { FetchClient } from './fetch-adapter.js';
@@ -126,6 +127,15 @@ export interface HttpClientConfig {
    * {@link SecurityEvent} for the payload union.
    */
   onSecurityEvent?: SecurityEventHandler;
+  /**
+   * The end user's IPv4 address, sent as `X-Forwarded-For` on every request, for a server that
+   * calls the API on a user's behalf (mcp-uluops-ai spec §6.2: the remote MCP host forwards the
+   * caller's address so the API's per-address limits key per caller). Dotted-quad IPv4 only;
+   * anything else throws at construction. A caller-supplied `X-Forwarded-For`, in
+   * `defaultHeaders` or in any per-request `headers`, is refused: this field is the only way
+   * to set it.
+   */
+  forwardedFor?: string;
 }
 
 /**
@@ -261,10 +271,15 @@ export class HttpClient {
     }
     this.timeout = config.timeout ?? DEFAULT_TIMEOUT;
     HttpClient.validateHeaders(config.defaultHeaders);
+    HttpClient.refuseForwardedFor(config.defaultHeaders);
+    if (config.forwardedFor !== undefined && !isIPv4(config.forwardedFor)) {
+      throw new Error('Invalid forwardedFor: must be a dotted-quad IPv4 address');
+    }
     this.defaultHeaders = {
       'Content-Type': 'application/json',
       'User-Agent': `${config.sdkName}/${config.sdkVersion}`,
       ...config.defaultHeaders,
+      ...(config.forwardedFor !== undefined ? { 'X-Forwarded-For': config.forwardedFor } : {}),
     };
 
     // Create auth strategy if credentials provided
@@ -596,10 +611,7 @@ export class HttpClient {
   ): Promise<{ response: Response; releaseTimeout: () => void }> {
     const url = this.buildRequestUrl(endpoint, method, data, options?.params);
 
-    const headers: Record<string, string> = {
-      ...this.defaultHeaders,
-      ...options?.headers,
-    };
+    const headers = this.mergeRequestHeaders(options?.headers);
     if (this.authStrategy && !options?.skipAuth) {
       headers['Authorization'] = this.authStrategy.getAuthorizationHeader();
     }
@@ -809,10 +821,7 @@ export class HttpClient {
       }
     }
 
-    const headers: Record<string, string> = {
-      ...this.defaultHeaders,
-      ...options?.headers,
-    };
+    const headers = this.mergeRequestHeaders(options?.headers);
     if (options?.removeContentType) {
       delete headers['Content-Type'];
     }
@@ -1427,9 +1436,53 @@ export class HttpClient {
   }
 
   /**
+   * The one place per-request headers meet `defaultHeaders`. Both fetch paths (`doFetchCore`
+   * for request/requestStream, `executeFetch` for requestRaw/requestBinary) build their headers
+   * here, so the `X-Forwarded-For` refusal cannot be skipped by choosing a method.
+   */
+  private mergeRequestHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+    HttpClient.refuseForwardedFor(headers);
+    return { ...this.defaultHeaders, ...headers };
+  }
+
+  /** Refuses any spelling of `X-Forwarded-For`; only the `forwardedFor` config field sets it. */
+  private static refuseForwardedFor(headers: Record<string, string> | undefined): void {
+    if (!headers) return;
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === 'x-forwarded-for') {
+        throw new ValidationError(
+          'X-Forwarded-For cannot be set as a header; use the client\'s forwardedFor option'
+        );
+      }
+    }
+  }
+
+  /**
+   * Refuses an endpoint whose path holds a dot segment (`.` or `..`, percent-encoded or not) or
+   * an encoded slash followed by one. `encodeURIComponent('..')` is `..`, so an id or name
+   * argument of `..` would otherwise reach the URL parser, which normalizes it and moves the
+   * request up a segment (mcp-uluops-ai R4-L13). Checked before any URL is built.
+   */
+  private static refuseDotSegments(endpoint: string): void {
+    const path = endpoint.split(/[?#]/, 1)[0] ?? '';
+    for (const raw of path.split('/')) {
+      let seg: string;
+      try {
+        seg = decodeURIComponent(raw);
+      } catch {
+        seg = raw;
+      }
+      if (seg === '.' || seg === '..' || /(^|[/\\])\.\.?([/\\]|$)/.test(seg)) {
+        throw new ValidationError('Invalid path argument: dot segments (. or ..) are not allowed');
+      }
+    }
+  }
+
+  /**
    * Normalize a base URL and endpoint into a full URL
    */
   private static joinUrl(base: string, endpoint: string): string {
+    HttpClient.refuseDotSegments(endpoint);
     const normalizedBase = base.replace(/\/$/, '');
     const normalizedPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
     return `${normalizedBase}${normalizedPath}`;

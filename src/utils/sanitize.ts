@@ -32,8 +32,12 @@ const CREDENTIAL_VALUE_PATTERNS: RegExp[] = [
   /bearer\s+[a-zA-Z0-9_\-.]+/gi,
   // Authorization header values (Basic xxx, Bearer xxx, etc.)
   /authorization:\s*\S+(?:\s+\S+)?/gi,
-  // UluOps API keys (ulr_ prefix with 20+ chars)
-  /ulr_[a-zA-Z0-9]{20,}/g,
+  // UluOps bearer credentials, bare: API keys (ulr_), delegated access and refresh tokens (uloa_,
+  // ulor_) and the MCP host's service credential (ulsvc_). The body is base64url (platform
+  // generateApiKey: randomBytes(24).toString('base64url')), so it includes '-' and '_'. Until
+  // 0.24.0 this matched ulr_ only and [a-zA-Z0-9]{20,}: a key with '-' or '_' in its first 20
+  // characters (about 47% of keys) did not match at all and passed through whole.
+  /(?:ulr|uloa|ulor|ulsvc)_[A-Za-z0-9_-]{20,}/g,
   // Token/secret/password assignments with values
   /(?:token|secret|password|passwd)\s*[:=]\s*\S+/gi,
   // Stack traces (internal implementation details)

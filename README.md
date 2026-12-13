@@ -150,6 +150,7 @@ const client = new HttpClient({
   retries: 3,                              // Max retry attempts (default: 3)
   debug: false,                            // Enable debug logging
   defaultHeaders: { 'X-Custom': 'value' }, // Extra default headers
+  forwardedFor: '203.0.113.9',             // End user's IPv4, sent as X-Forwarded-For (servers acting for a user)
   onTokenRefresh: (token) => { /* ... */ },// Token refresh callback
   onRateLimitApproaching: (info) => {      // Fires when remaining < threshold
     console.warn(`${info.remaining}/${info.limit} remaining`);
@@ -163,6 +164,10 @@ const client = new HttpClient({
   },
 });
 ```
+
+`X-Forwarded-For` can only be set through `forwardedFor`. The client refuses it in `defaultHeaders` and in every
+per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment, encoded or not.
+Both throw `ValidationError` before anything is sent.
 
 #### Request Methods
 
