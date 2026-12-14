@@ -129,6 +129,9 @@ export class ServiceCredentialAuth implements AuthStrategy {
     if (!serviceCredential) {
       throw new ClientRefusedError('Service credential is required', { field: 'serviceCredential' });
     }
+    if (typeof serviceCredential !== 'string') {
+      throw new ClientRefusedError('Invalid service credential format. Must be a string', { field: 'serviceCredential' });
+    }
     if (!serviceCredential.startsWith(SERVICE_CREDENTIAL_PREFIX)) {
       throw new ClientRefusedError(
         `Invalid service credential format. Expected prefix: ${SERVICE_CREDENTIAL_PREFIX}`,
@@ -316,8 +319,10 @@ export function createAuthStrategy(config: AuthConfig): AuthStrategy {
   // config that names both a delegation credential and a user credential has no single meaning,
   // and silently preferring one would send a request as a principal the caller did not intend.
   if (config.serviceCredential !== undefined) {
+    // Present means conflicting, even as '': the caller named two credentials, and an empty one
+    // is a misconfiguration to surface, not a value to ignore (review p1a1-r1).
     const others = (['apiKey', 'sessionToken', 'email', 'password'] as const).filter(
-      (k) => config[k] !== undefined && config[k] !== ''
+      (k) => config[k] !== undefined
     );
     if (others.length > 0) {
       throw new ClientRefusedError(

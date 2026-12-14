@@ -67,7 +67,9 @@ export const ACCESS_TOKEN_PREFIX = 'uloa_';
 
 /**
  * Shortest body (after the prefix) accepted for `ulsvc_` and `uloa_` values. 16 is the width
- * `sanitizeString` redacts at, so any value the SDK accepts is also one it redacts.
+ * `sanitizeString` redacts bare values at, so any value the SDK accepts is one `sanitizeString`
+ * redacts. The object sanitizers (`sanitizeForLog`, `sanitizeForDisplay`) redact by key name
+ * instead; `serviceCredential`, `accessToken` and `X-Ulu-Access-Token` are among those keys.
  */
 export const MIN_DELEGATED_CREDENTIAL_BODY_LENGTH = 16;
 

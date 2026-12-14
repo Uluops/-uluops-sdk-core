@@ -13,7 +13,7 @@ import { HttpClient } from '../src/http/http-client.js';
 import { ApiKeyAuth, ServiceCredentialAuth, createAuthStrategy } from '../src/http/auth-strategy.js';
 import { ClientRefusedError, UnauthorizedError } from '../src/errors/errors.js';
 import type { SecurityEvent } from '../src/http/security-events.js';
-import { sanitizeString } from '../src/utils/sanitize.js';
+import { sanitizeString, sanitizeForLog, sanitizeForDisplay } from '../src/utils/sanitize.js';
 import { TEST_BASE_URL, TEST_BASE_PATH, TEST_FULL_URL, TEST_API_KEY, TEST_JWT } from './setup.js';
 
 // Test values, not credentials. Bodies are base64url, as platform generates them.
@@ -68,12 +68,19 @@ async function probe401(client: HttpClient, refreshSpy?: { calls: number }) {
 }
 
 describe('ServiceCredentialAuth (P1a-1)', () => {
-  it('builds the bearer header, is a service_credential, and never refreshes', async () => {
+  it('builds the bearer header', () => {
+    expect(new ServiceCredentialAuth(SVC).getAuthorizationHeader()).toBe(`Bearer ${SVC}`);
+  });
+
+  it('reports its type as service_credential and is authenticated', () => {
     const auth = new ServiceCredentialAuth(SVC);
-    expect(auth.getAuthorizationHeader()).toBe(`Bearer ${SVC}`);
     expect(auth.getType()).toBe('service_credential');
-    expect(auth.canRefresh()).toBe(false);
     expect(auth.isAuthenticated()).toBe(true);
+  });
+
+  it('never refreshes', async () => {
+    const auth = new ServiceCredentialAuth(SVC);
+    expect(auth.canRefresh()).toBe(false);
     await expect(auth.refresh()).rejects.toThrow('cannot be refreshed');
   });
 
@@ -87,14 +94,30 @@ describe('ServiceCredentialAuth (P1a-1)', () => {
     expect(() => new ServiceCredentialAuth(value)).toThrow(ClientRefusedError);
   });
 
+  it('NC: a non-string serviceCredential (JS caller) is a ClientRefusedError, not a TypeError', () => {
+    expect(() => new ServiceCredentialAuth(12345 as unknown as string)).toThrow(ClientRefusedError);
+  });
+
+  it('the object sanitizers redact the new credential keys', () => {
+    const obj = { serviceCredential: SVC, service_credential: SVC, accessToken: UAT, 'X-Ulu-Access-Token': UAT, other: 'kept' };
+    for (const out of [JSON.stringify(sanitizeForLog(obj)), JSON.stringify(sanitizeForDisplay(obj))]) {
+      expect(out).not.toContain(SVC);
+      expect(out).not.toContain(UAT);
+      expect(out).toContain('kept'); // control: the sanitizer returned the object, not a blanket redaction
+    }
+  });
+
   it('accepts the shortest body it promises (16 chars), and that value is redacted', () => {
     const shortest = 'ulsvc_' + 'A-_b'.repeat(4);
     expect(() => new ServiceCredentialAuth(shortest)).not.toThrow();
     expect(sanitizeString(`saw ${shortest} here`)).not.toContain(shortest);
   });
 
-  it('NC: ApiKeyAuth refuses a ulsvc_ value, directly and through createAuthStrategy({apiKey})', () => {
+  it('NC: ApiKeyAuth refuses a ulsvc_ value', () => {
     expect(() => new ApiKeyAuth(SVC)).toThrow(ClientRefusedError);
+  });
+
+  it('NC: createAuthStrategy({apiKey: ulsvc_}) refuses it rather than inferring a service credential', () => {
     expect(() => createAuthStrategy({ apiKey: SVC })).toThrow(ClientRefusedError);
   });
 
@@ -103,13 +126,21 @@ describe('ServiceCredentialAuth (P1a-1)', () => {
     expect(createAuthStrategy({ apiKey: TEST_API_KEY })).toBeInstanceOf(ApiKeyAuth);
   });
 
-  it.each([
+  const conflicts: Array<[string, Record<string, string>]> = [
     ['apiKey', { apiKey: TEST_API_KEY }],
     ['sessionToken', { sessionToken: TEST_JWT }],
     ['email and password', { email: 'a@b.com', password: 'pw' }],
     ['email alone', { email: 'a@b.com' }],
-  ])('NC: serviceCredential combined with %s throws instead of picking one', (_label, extra) => {
+    ['password alone', { password: 'pw' }],
+    ['an empty apiKey', { apiKey: '' }],
+    ['an empty password', { password: '' }],
+  ];
+
+  it.each(conflicts)('NC: createAuthStrategy with serviceCredential and %s throws instead of picking one', (_l, extra) => {
     expect(() => createAuthStrategy({ serviceCredential: SVC, ...extra })).toThrow(/cannot be combined/);
+  });
+
+  it.each(conflicts)('NC: HttpClient with serviceCredential and %s throws instead of picking one', (_l, extra) => {
     expect(() => makeClient({ accessToken: undefined, ...extra })).toThrow(/cannot be combined/);
   });
 });
@@ -132,15 +163,86 @@ describe('HttpClient with a service credential (P1a-1)', () => {
     r.done();
   });
 
-  it('skipAuth drops the access token with the bearer', async () => {
+  // requestRaw and requestBinary take no skipAuth option (their public options are params and
+  // headers only), so executeFetch's skipAuth guard is unreachable from outside; only these two
+  // methods can skip auth.
+  const skipAuthMethods: Array<[string, (c: HttpClient, skip: boolean) => Promise<unknown>]> = [
+    ['request', (c, skip) => c.request('GET', '/public', undefined, skip ? { skipAuth: true } : undefined)],
+    ['requestStream', (c, skip) => c.requestStream('GET', '/public', skip ? { skipAuth: true } : undefined)],
+  ];
+
+  it.each(skipAuthMethods)('%s with skipAuth drops the access token with the bearer', async (_n, call) => {
     const client = makeClient();
     const r = recorder();
-    await client.post('/public', {});
-    await client.post('/public', {}, { skipAuth: true });
+    await call(client, false);
+    await call(client, true);
     expect(r.sent).toHaveLength(2);
     // control: the same client sends the token when auth is not skipped
     expect(r.sent[0]!.headers['x-ulu-access-token']).toBe(UAT);
     expect(r.sent[1]!.headers).not.toHaveProperty('authorization');
+    expect(r.sent[1]!.headers).not.toHaveProperty('x-ulu-access-token');
+    r.done();
+  });
+
+  it('the auth FetchClient (login/refresh path) carries neither the bearer nor the access token', async () => {
+    const client = makeClient();
+    const r = recorder();
+    await client.get('/t');
+    await client.createFetchClient().post('/auth/login', {});
+    expect(r.sent).toHaveLength(2);
+    // control: the ordinary request carried both
+    expect(r.sent[0]!.headers['x-ulu-access-token']).toBe(UAT);
+    expect(r.sent[1]!.path).toBe(apiPath('/auth/login'));
+    expect(r.sent[1]!.headers).not.toHaveProperty('authorization');
+    expect(r.sent[1]!.headers).not.toHaveProperty('x-ulu-access-token');
+    r.done();
+  });
+
+  it('every retry attempt carries the bearer and the access token', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    let n = 0;
+    nock(TEST_BASE_URL).persist().get(apiPath('/flaky')).reply(function () {
+      seen.push(this.req.headers as Record<string, unknown>);
+      n++;
+      return n === 1 ? [503, { error: { message: 'busy' } }] : [200, { data: 'ok' }];
+    });
+    await makeClient({ retries: 2 }).get('/flaky');
+    nock.cleanAll();
+    expect(seen).toHaveLength(2);
+    for (const h of seen) {
+      expect(h['authorization']).toBe(`Bearer ${SVC}`);
+      expect(h['x-ulu-access-token']).toBe(UAT);
+    }
+  });
+
+  it('swapping back to the ORIGINAL strategy instance resumes the access token, and the swaps are reported', async () => {
+    const events: SecurityEvent[] = [];
+    const client = makeClient({ onSecurityEvent: (e) => events.push(e) });
+    const original = client.getAuthStrategy()!;
+    client.setAuthStrategy(new ApiKeyAuth(TEST_API_KEY));
+    client.setAuthStrategy(original);
+    const r = recorder();
+    await client.get('/t');
+    expect(r.sent[0]!.headers['x-ulu-access-token']).toBe(UAT);
+    expect(events.filter((e) => e.type === 'auth_strategy_replaced').map((e) => [
+      (e as { previousType: string }).previousType, (e as { newType: string }).newType,
+    ])).toEqual([['service_credential', 'api_key'], ['api_key', 'service_credential']]);
+    r.done();
+  });
+
+  it.each([
+    ['a different ServiceCredentialAuth', () => new ServiceCredentialAuth('ulsvc_other-service_cred_0123456789')],
+    ['a custom strategy reporting service_credential', () => ({
+      getAuthorizationHeader: () => 'Bearer custom', canRefresh: () => false, refresh: async () => {},
+      isAuthenticated: () => true, getType: () => 'service_credential' as const,
+    })],
+  ])('the access token does not ride beside %s', async (_l, make) => {
+    const client = makeClient();
+    const r = recorder();
+    await client.get('/t');
+    client.setAuthStrategy(make());
+    await client.get('/t');
+    expect(r.sent[0]!.headers['x-ulu-access-token']).toBe(UAT); // control
     expect(r.sent[1]!.headers).not.toHaveProperty('x-ulu-access-token');
     r.done();
   });
@@ -163,17 +265,49 @@ describe('HttpClient with a service credential (P1a-1)', () => {
     expect(() => makeClient({ serviceCredential: '', accessToken: undefined })).toThrow(ClientRefusedError);
   });
 
-  it('a 401 surfaces as UnauthorizedError with no refresh attempt, and emits auth_failure', async () => {
+  // `logins` stays 0 for the real class whatever canRefresh returns, since it holds no FetchClient;
+  // what catches a refreshing mutant here is the events list (refresh() throws and emits
+  // token_refresh_failed) and apiCalls. The NC below proves the probe can see a refresh.
+  it.each(methods)('%s: a 401 surfaces as UnauthorizedError with no refresh attempt, and emits auth_failure', async (_n, call) => {
     const events: SecurityEvent[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const client = makeClient({ retries: 3, onSecurityEvent: (e) => events.push(e) });
+    let apiCalls = 0;
+    nock(TEST_BASE_URL).persist().get(apiPath('/p')).reply(() => { apiCalls++; return [401, { error: { message: 'revoked' } }]; });
+    const err = await call(client, '/p').catch((e: unknown) => e);
+    nock.cleanAll();
+    const logged = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(err).toBeInstanceOf(UnauthorizedError);
+    expect(apiCalls).toBe(1);
+    expect(events.map((e) => e.type)).toEqual(['auth_failure']);
+    expect(events[0]).toMatchObject({ authType: 'service_credential', accessTokenSent: true, statusCode: 401 });
+    // the 401 may be the user's token, so neither message blames the service credential alone
+    expect(events[0]!.message).toContain('service credential or delegated access token');
+    if (_n === 'request' || _n === 'requestStream') {
+      expect((err as Error).message).toContain('service credential or delegated access token');
+    }
+    for (const secret of [SVC, UAT]) {
+      expect(JSON.stringify(events)).not.toContain(secret);
+      expect(String((err as Error).message)).not.toContain(secret);
+      expect(logged).not.toContain(secret);
+    }
+  });
+
+  it('with the service credential alone, a 401 names the service credential and has no accessTokenSent', async () => {
+    const events: SecurityEvent[] = [];
+    const client = makeClient({ accessToken: undefined, onSecurityEvent: (e) => events.push(e) });
     const r = await probe401(client);
+    expect((r.err as Error).message).toContain('service_credential credential was rejected');
+    expect(events[0]).toMatchObject({ authType: 'service_credential' });
+    expect(events[0]).not.toHaveProperty('accessTokenSent');
+  });
+
+  it('a 401 through client.get makes no re-login', async () => {
+    const r = await probe401(makeClient({ retries: 3 }));
     expect(r.err).toBeInstanceOf(UnauthorizedError);
     expect(r.apiCalls).toBe(1);
     expect(r.logins).toBe(0);
-    expect(events.map((e) => e.type)).toEqual(['auth_failure']);
-    expect(events[0]).toMatchObject({ authType: 'service_credential', statusCode: 401 });
-    expect(JSON.stringify(events)).not.toContain(SVC);
-    expect(String((r.err as Error).message)).not.toContain(SVC);
   });
 
   it('NC: a variant whose canRefresh() returns true attempts a re-login on 401, and the probe sees it', async () => {
@@ -192,6 +326,19 @@ describe('HttpClient with a service credential (P1a-1)', () => {
 });
 
 describe('accessToken (P1a-1, spec §6.2)', () => {
+  it('accepts the shortest accessToken it promises (16-char body), and that value is redacted', async () => {
+    const shortest = 'uloa_' + 'A-_b'.repeat(4);
+    const r = recorder();
+    await makeClient({ accessToken: shortest }).get('/t');
+    expect(r.sent[0]!.headers['x-ulu-access-token']).toBe(shortest);
+    r.done();
+    expect(sanitizeString(`saw ${shortest} here`)).not.toContain(shortest);
+  });
+
+  it('NC: a non-string accessToken (JS caller) is refused', () => {
+    expect(() => makeClient({ accessToken: 12345 as unknown as string })).toThrow(ClientRefusedError);
+  });
+
   it('NC: accessToken without serviceCredential throws', () => {
     expect(() => makeClient({ serviceCredential: undefined, apiKey: TEST_API_KEY })).toThrow(/requires serviceCredential/);
   });

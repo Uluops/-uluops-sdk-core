@@ -16,7 +16,7 @@
 /**
  * Regex pattern for keys that should be redacted from logs
  */
-const SENSITIVE_KEYS = /^(api[_-]?key|x-api-key|token|bearer[_-]?token|session[_-]?token|secret|api[_-]?secret|password|passwd|authorization|proxy[_-]?authorization|credentials|cookie|set[_-]?cookie|access[_-]?token|refresh[_-]?token|jwt|auth[_-]?key|x-auth-token)$/i;
+const SENSITIVE_KEYS = /^(api[_-]?key|x-api-key|token|bearer[_-]?token|session[_-]?token|secret|api[_-]?secret|password|passwd|authorization|proxy[_-]?authorization|credentials|cookie|set[_-]?cookie|access[_-]?token|refresh[_-]?token|jwt|auth[_-]?key|x-auth-token|x-ulu-access-token|service[_-]?credential)$/i;
 
 /**
  * Patterns that match credential values embedded in free-form strings.

@@ -268,7 +268,7 @@ const client = new HttpClient({
 
 | Event `type` | Fires when | Payload fields (beyond `type`, `timestamp`, `message`) |
 |--------------|-----------|--------------------------------------------------------|
-| `auth_failure` | A sent credential is rejected with 401 | `authType` (`'api_key'`, `'session'` or `'service_credential'`), `statusCode`, `requestId?` |
+| `auth_failure` | A sent credential is rejected with 401 | `authType` (`'api_key'`, `'session'` or `'service_credential'`), `accessTokenSent?`, `statusCode`, `requestId?` |
 | `redirect_rejected` | The configured origin returns a 3xx the SDK refuses to follow | `baseUrl` |
 | `token_refresh_failed` | A session token refresh (re-login) is rejected | `authType` (`'session'`) |
 | `auth_strategy_replaced` | The live credential is swapped via `setAuthStrategy` | `previousType`, `newType` |
@@ -337,8 +337,10 @@ client.getAuthStrategy()?.getType(); // 'service_credential'
 ```
 
 Both values are the prefix plus at least 16 base64url characters, the width `sanitizeString` redacts. The access token
-is sent only while the strategy is the service credential: `skipAuth` drops it, and so does a `setAuthStrategy` swap to
-any other credential.
+is sent only while the live strategy is the `ServiceCredentialAuth` instance the client built: `skipAuth` drops it, and
+so does a `setAuthStrategy` swap to any other strategy. A 401 on such a request may be the user's token, so the error
+and the `auth_failure` event name "service credential or delegated access token", and the event carries
+`accessTokenSent: true`.
 
 #### Strategy Factory
 

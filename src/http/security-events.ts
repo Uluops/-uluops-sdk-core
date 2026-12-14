@@ -81,6 +81,12 @@ export interface AuthFailureEvent extends SecurityEventBase {
   type: 'auth_failure';
   /** Credential kind that was rejected. */
   authType: AuthType;
+  /**
+   * Present (true) when the request also carried a delegated `X-Ulu-Access-Token`. The 401 may
+   * then be the user's token (expired or revoked) rather than the service credential, so a host
+   * should not treat it as its own credential failing. Added in 0.25.0.
+   */
+  accessTokenSent?: true;
   /** HTTP status that triggered the event (401). */
   statusCode: number;
   /** Server correlation id (`x-request-id`), control-char stripped, if present. */

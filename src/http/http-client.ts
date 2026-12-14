@@ -268,8 +268,15 @@ export class HttpClient {
   private readonly logger: Logger;
   private readonly retries: number;
   private readonly defaultHeaders: Record<string, string>;
-  /** `uloa_` token sent as `X-Ulu-Access-Token` while the strategy is a service credential. */
+  /** `uloa_` token sent as `X-Ulu-Access-Token` while the strategy is {@link delegationStrategy}. */
   private readonly accessToken: string | null;
+  /**
+   * The `ServiceCredentialAuth` this client built from `serviceCredential`, or null. The access
+   * token rides only beside this exact instance (review p1a1-r1): a `setAuthStrategy` swap to any
+   * other strategy, including a different service credential or a custom strategy reporting the
+   * same type, stops it.
+   */
+  private readonly delegationStrategy: AuthStrategy | null;
   private lastRateLimitInfo: RateLimitInfo | null = null;
   private refreshPromise: Promise<void> | null = null;
   private readonly onRateLimitApproaching?: (info: RateLimitInfo) => void;
@@ -353,6 +360,7 @@ export class HttpClient {
     } else {
       this.authStrategy = null;
     }
+    this.delegationStrategy = config.serviceCredential !== undefined ? this.authStrategy : null;
   }
 
   /**
@@ -730,7 +738,7 @@ export class HttpClient {
           const serverMsg =
             base.message && base.message !== `HTTP ${response.status}` ? base.message : null;
           const guidance =
-            `the provided ${this.authStrategy.getType()} credential was rejected (401) — ` +
+            `the provided ${this.rejectedCredentialLabel()} was rejected (401) — ` +
             'it may be expired, revoked, or invalid. Verify the credential and its access to this resource.';
           // Emit auth_failure only when THIS 401 will NOT be transparently
           // recovered. A refresh helps only if the strategy can refresh AND we
@@ -749,8 +757,9 @@ export class HttpClient {
             this.emitSecurityEvent({
               type: 'auth_failure',
               timestamp: new Date().toISOString(),
-              message: `Server rejected the ${this.authStrategy.getType()} credential with 401.`,
+              message: `Server rejected the ${this.rejectedCredentialLabel()} with 401.`,
               authType: this.authStrategy.getType(),
+              ...(this.sendsAccessToken() ? { accessTokenSent: true as const } : {}),
               statusCode: response.status,
               requestId: base.requestId,
             });
@@ -913,8 +922,9 @@ export class HttpClient {
           this.emitSecurityEvent({
             type: 'auth_failure',
             timestamp: new Date().toISOString(),
-            message: `Server rejected the ${this.authStrategy.getType()} credential with 401.`,
+            message: `Server rejected the ${this.rejectedCredentialLabel()} with 401.`,
             authType: this.authStrategy.getType(),
+            ...(this.sendsAccessToken() ? { accessTokenSent: true as const } : {}),
             statusCode: response.status,
             requestId: httpError.requestId,
           });
@@ -1541,17 +1551,31 @@ export class HttpClient {
   }
 
   /**
-   * Sets `Authorization` from the strategy and, while that strategy is a service credential,
-   * `X-Ulu-Access-Token`. Tying the token to the strategy type means a `setAuthStrategy` swap to
-   * any other credential stops sending it, so a user's access token never rides beside an API key
-   * or session.
+   * Sets `Authorization` from the strategy and, while that strategy is the service credential this
+   * client was built with, `X-Ulu-Access-Token`. A `setAuthStrategy` swap to any other strategy
+   * stops the token, so a user's access token never rides beside another bearer.
    */
   private applyAuthHeaders(headers: Record<string, string>): void {
     if (!this.authStrategy) return;
     headers['Authorization'] = this.authStrategy.getAuthorizationHeader();
-    if (this.accessToken !== null && this.authStrategy.getType() === 'service_credential') {
-      headers['X-Ulu-Access-Token'] = this.accessToken;
+    if (this.sendsAccessToken()) {
+      headers['X-Ulu-Access-Token'] = this.accessToken as string;
     }
+  }
+
+  /** True while the live strategy is the service credential this client was built with. */
+  private sendsAccessToken(): boolean {
+    return this.accessToken !== null && this.authStrategy !== null && this.authStrategy === this.delegationStrategy;
+  }
+
+  /**
+   * Names what a 401 rejected. With the access token sent, the API may have refused either the
+   * service credential or the user's short-lived token (more often the token, on expiry), so the
+   * message must not blame the service credential alone (review p1a1-r1).
+   */
+  private rejectedCredentialLabel(): string {
+    if (this.sendsAccessToken()) return 'service credential or delegated access token';
+    return `${this.authStrategy?.getType() ?? 'none'} credential`;
   }
 
   /** `uloa_` + at least `MIN_DELEGATED_CREDENTIAL_BODY_LENGTH` base64url characters. */
