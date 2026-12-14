@@ -1,6 +1,7 @@
 export { HttpClient, type HttpClientConfig, type RequestStreamOptions, type RequestOptions } from './http-client.js';
 export {
   ApiKeyAuth,
+  ServiceCredentialAuth,
   JwtSessionAuth,
   createAuthStrategy,
   type AuthStrategy,

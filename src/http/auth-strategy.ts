@@ -1,15 +1,22 @@
 /**
  * Authentication strategies for UluOps SDKs
  *
- * Supports three authentication methods:
+ * Supports four authentication methods:
  * 1. API Key - Bearer token using API key (preferred)
  * 2. Session Token - Token from the ops-uluops-api
  * 3. Email/Password - Login via ops-uluops-api to obtain a session token
+ * 4. Service credential - the remote MCP host's `ulsvc_` bearer (mcp-uluops-ai R1). Selected
+ *    only by the explicit `serviceCredential` field, never inferred from a value's prefix.
  */
 
 import type { FetchClient } from './fetch-adapter.js';
 import type { ConcreteAuthType } from './security-events.js';
-import { API_KEY_PREFIX, MIN_API_KEY_LENGTH } from '../config/constants.js';
+import {
+  API_KEY_PREFIX,
+  MIN_API_KEY_LENGTH,
+  SERVICE_CREDENTIAL_PREFIX,
+  MIN_DELEGATED_CREDENTIAL_BODY_LENGTH,
+} from '../config/constants.js';
 import { ClientRefusedError, UnauthorizedError } from '../errors/errors.js';
 
 /**
@@ -37,6 +44,12 @@ export interface AuthStrategy {
  */
 export interface AuthConfig {
   apiKey?: string;
+  /**
+   * The remote MCP host's `ulsvc_` service credential (mcp-uluops-ai R1). Selects
+   * {@link ServiceCredentialAuth}. Exclusive: combined with `apiKey`, `sessionToken`, `email` or
+   * `password`, {@link createAuthStrategy} throws rather than picking one.
+   */
+  serviceCredential?: string;
   email?: string;
   password?: string;
   sessionToken?: string;
@@ -94,6 +107,67 @@ export class ApiKeyAuth implements AuthStrategy {
 
   getType(): 'api_key' {
     return 'api_key';
+  }
+}
+
+/**
+ * Service-credential authentication: the remote MCP host's `ulsvc_` bearer (mcp-uluops-ai R1,
+ * spec §6.2).
+ *
+ * Kept apart from {@link ApiKeyAuth} on purpose. `ApiKeyAuth` still refuses `ulsvc_`, so a
+ * service credential pasted where an API key belongs is refused rather than sent; this class is
+ * reached only through the explicit `serviceCredential` field. It never refreshes: a 401 means
+ * the credential was rotated or revoked, and no re-login exists that could recover it, so
+ * `canRefresh()` returns false, as `ApiKeyAuth.canRefresh()` does.
+ *
+ * The user's `uloa_` access token is not held here. `HttpClient` sends it as
+ * `X-Ulu-Access-Token` from its own `accessToken` field; `serviceCredential` alone is the
+ * shape the APIs' `GET /auth/service-check` takes.
+ */
+export class ServiceCredentialAuth implements AuthStrategy {
+  constructor(private readonly serviceCredential: string) {
+    if (!serviceCredential) {
+      throw new ClientRefusedError('Service credential is required', { field: 'serviceCredential' });
+    }
+    if (!serviceCredential.startsWith(SERVICE_CREDENTIAL_PREFIX)) {
+      throw new ClientRefusedError(
+        `Invalid service credential format. Expected prefix: ${SERVICE_CREDENTIAL_PREFIX}`,
+        { field: 'serviceCredential' }
+      );
+    }
+    const minLength = SERVICE_CREDENTIAL_PREFIX.length + MIN_DELEGATED_CREDENTIAL_BODY_LENGTH;
+    if (serviceCredential.length < minLength) {
+      throw new ClientRefusedError(
+        `Invalid service credential format. Too short (min ${minLength} chars)`,
+        { field: 'serviceCredential', minLength }
+      );
+    }
+    if (!API_KEY_PATTERN.test(serviceCredential)) {
+      throw new ClientRefusedError(
+        'Invalid service credential format. Contains invalid characters',
+        { field: 'serviceCredential' }
+      );
+    }
+  }
+
+  getAuthorizationHeader(): string {
+    return `Bearer ${this.serviceCredential}`;
+  }
+
+  canRefresh(): boolean {
+    return false;
+  }
+
+  async refresh(): Promise<void> {
+    throw new Error('Service credentials cannot be refreshed');
+  }
+
+  isAuthenticated(): boolean {
+    return true;
+  }
+
+  getType(): 'service_credential' {
+    return 'service_credential';
   }
 }
 
@@ -238,6 +312,22 @@ export class JwtSessionAuth implements AuthStrategy {
  * Create an auth strategy from config
  */
 export function createAuthStrategy(config: AuthConfig): AuthStrategy {
+  // Service credential: explicit and exclusive. No priority order applies to it, because a
+  // config that names both a delegation credential and a user credential has no single meaning,
+  // and silently preferring one would send a request as a principal the caller did not intend.
+  if (config.serviceCredential !== undefined) {
+    const others = (['apiKey', 'sessionToken', 'email', 'password'] as const).filter(
+      (k) => config[k] !== undefined && config[k] !== ''
+    );
+    if (others.length > 0) {
+      throw new ClientRefusedError(
+        `serviceCredential cannot be combined with ${others.join(', ')}; pass one credential`,
+        { field: 'serviceCredential' }
+      );
+    }
+    return new ServiceCredentialAuth(config.serviceCredential);
+  }
+
   // Priority 1: API key
   if (config.apiKey) {
     return new ApiKeyAuth(config.apiKey);

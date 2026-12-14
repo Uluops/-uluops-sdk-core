@@ -53,6 +53,25 @@ export const API_KEY_PREFIX = 'ulr_';
 export const MIN_API_KEY_LENGTH = 20;
 
 /**
+ * Prefix of the remote MCP host's service credential (mcp-uluops-ai R1, spec §6.2). Accepted
+ * only by `ServiceCredentialAuth`, selected by the explicit `serviceCredential` field; `ApiKeyAuth`
+ * refuses it.
+ */
+export const SERVICE_CREDENTIAL_PREFIX = 'ulsvc_';
+
+/**
+ * Prefix of a delegated user's OAuth access token, sent as `X-Ulu-Access-Token` beside the
+ * service credential (mcp-uluops-ai R1).
+ */
+export const ACCESS_TOKEN_PREFIX = 'uloa_';
+
+/**
+ * Shortest body (after the prefix) accepted for `ulsvc_` and `uloa_` values. 16 is the width
+ * `sanitizeString` redacts at, so any value the SDK accepts is also one it redacts.
+ */
+export const MIN_DELEGATED_CREDENTIAL_BODY_LENGTH = 16;
+
+/**
  * Config file paths
  */
 export const CONFIG_PATHS = {

@@ -42,6 +42,8 @@ import {
   MAX_BACKOFF_MS,
   JITTER_MIN,
   JITTER_MAX,
+  ACCESS_TOKEN_PREFIX,
+  MIN_DELEGATED_CREDENTIAL_BODY_LENGTH,
 } from '../config/constants.js';
 import {
   SdkApiError,
@@ -140,6 +142,20 @@ export interface HttpClientConfig {
    * to set it.
    */
   forwardedFor?: string;
+  /**
+   * The remote MCP host's `ulsvc_` service credential (mcp-uluops-ai R1, spec §6.2), sent as
+   * `Authorization: Bearer ulsvc_…` through `ServiceCredentialAuth`. Exclusive with `apiKey`,
+   * `sessionToken`, `email` and `password`: combining them throws. Never refreshed.
+   */
+  serviceCredential?: string;
+  /**
+   * The delegated user's `uloa_` access token, sent as `X-Ulu-Access-Token` beside the service
+   * credential. Requires `serviceCredential`; without it, it throws at construction. It is sent
+   * only on requests that carry the service credential, so `skipAuth` drops it too. A
+   * caller-supplied `X-Ulu-Access-Token`, in `defaultHeaders` or in any per-request `headers`,
+   * in any letter case, is refused: this field is the only way to set it.
+   */
+  accessToken?: string;
 }
 
 /**
@@ -252,6 +268,8 @@ export class HttpClient {
   private readonly logger: Logger;
   private readonly retries: number;
   private readonly defaultHeaders: Record<string, string>;
+  /** `uloa_` token sent as `X-Ulu-Access-Token` while the strategy is a service credential. */
+  private readonly accessToken: string | null;
   private lastRateLimitInfo: RateLimitInfo | null = null;
   private refreshPromise: Promise<void> | null = null;
   private readonly onRateLimitApproaching?: (info: RateLimitInfo) => void;
@@ -263,8 +281,10 @@ export class HttpClient {
   /**
    * @throws {ClientRefusedError} If `baseUrl` or `authBaseUrl` is not an absolute URL, carries
    *   user credentials, or uses HTTP for a non-loopback, non-RFC1918 host; if a `defaultHeaders`
-   *   name or value is malformed or sets `X-Forwarded-For`; if `forwardedFor` is not a dotted-quad
-   *   IPv4 address; if `timeout` is out of range; or if the credentials are missing or malformed.
+   *   name or value is malformed or sets `X-Forwarded-For` or `X-Ulu-Access-Token`; if
+   *   `forwardedFor` is not a dotted-quad IPv4 address; if `timeout` is out of range; if the
+   *   credentials are missing, malformed or combine `serviceCredential` with another credential;
+   *   or if `accessToken` is malformed or set without `serviceCredential`.
    */
   constructor(config: HttpClientConfig) {
     this.logger = createLogger(config.loggerPrefix, config.debug ?? false);
@@ -303,10 +323,25 @@ export class HttpClient {
       ...(config.forwardedFor !== undefined ? { 'X-Forwarded-For': config.forwardedFor } : {}),
     };
 
-    // Create auth strategy if credentials provided
-    const hasCredentials = config.apiKey || config.sessionToken || (config.email && config.password);
+    if (config.accessToken !== undefined) {
+      if (config.serviceCredential === undefined) {
+        throw new ClientRefusedError(
+          'accessToken requires serviceCredential: the API accepts a delegated access token only beside the service credential',
+          { field: 'accessToken' }
+        );
+      }
+      HttpClient.validateAccessToken(config.accessToken);
+    }
+    this.accessToken = config.accessToken ?? null;
+
+    // Create auth strategy if credentials provided. `serviceCredential` counts when it is merely
+    // present (even ''), so an empty value reaches ServiceCredentialAuth and is refused there
+    // rather than silently building an unauthenticated client.
+    const hasCredentials =
+      config.serviceCredential !== undefined || config.apiKey || config.sessionToken || (config.email && config.password);
     if (hasCredentials) {
       const authConfig: AuthConfig = {
+        serviceCredential: config.serviceCredential,
         apiKey: config.apiKey,
         email: config.email,
         password: config.password,
@@ -393,7 +428,8 @@ export class HttpClient {
    *
    * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
    *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
-   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
+   *   or if `headers` sets `X-Forwarded-For` or `X-Ulu-Access-Token` (use the client's
+   *   `forwardedFor` / `accessToken` options).
    */
   request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', endpoint: string, data: object | undefined, options: RequestOptions & { withResponseContext: true }): Promise<WithResponseContext<T>>;
   request<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', endpoint: string, data?: object, options?: RequestOptions & { withResponseContext?: false }): Promise<T>;
@@ -637,9 +673,7 @@ export class HttpClient {
     const url = this.buildRequestUrl(endpoint, method, data, options?.params);
 
     const headers = this.mergeRequestHeaders(options?.headers);
-    if (this.authStrategy && !options?.skipAuth) {
-      headers['Authorization'] = this.authStrategy.getAuthorizationHeader();
-    }
+    if (!options?.skipAuth) this.applyAuthHeaders(headers);
 
     const body = method !== 'GET' ? JSON.stringify(data) : undefined;
     const controller = new AbortController();
@@ -850,9 +884,7 @@ export class HttpClient {
     if (options?.removeContentType) {
       delete headers['Content-Type'];
     }
-    if (this.authStrategy && !options?.skipAuth) {
-      headers['Authorization'] = this.authStrategy.getAuthorizationHeader();
-    }
+    if (!options?.skipAuth) this.applyAuthHeaders(headers);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
@@ -913,7 +945,8 @@ export class HttpClient {
    *
    * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
    *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
-   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
+   *   or if `headers` sets `X-Forwarded-For` or `X-Ulu-Access-Token` (use the client's
+   *   `forwardedFor` / `accessToken` options).
    */
   async requestRaw<T>(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -958,7 +991,8 @@ export class HttpClient {
    *
    * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
    *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
-   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
+   *   or if `headers` sets `X-Forwarded-For` or `X-Ulu-Access-Token` (use the client's
+   *   `forwardedFor` / `accessToken` options).
    */
   async requestBinary(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -1004,7 +1038,8 @@ export class HttpClient {
    *
    * @throws {ClientRefusedError} Before sending, if `endpoint` holds a dot segment (`.` or `..`,
    *   percent-encoded or not), malformed percent-encoding, or a path the URL parser would change,
-   *   or if `headers` sets `X-Forwarded-For` (use the client's `forwardedFor` option).
+   *   or if `headers` sets `X-Forwarded-For` or `X-Ulu-Access-Token` (use the client's
+   *   `forwardedFor` / `accessToken` options).
    */
   async requestStream(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
@@ -1475,22 +1510,63 @@ export class HttpClient {
   /**
    * The one place per-request headers meet `defaultHeaders`. Both fetch paths (`doFetchCore`
    * for request/requestStream, `executeFetch` for requestRaw/requestBinary) build their headers
-   * here, so the `X-Forwarded-For` refusal cannot be skipped by choosing a method.
+   * here, so the `X-Forwarded-For` / `X-Ulu-Access-Token` refusal cannot be skipped by choosing a
+   * method.
    */
   private mergeRequestHeaders(headers: Record<string, string> | undefined): Record<string, string> {
     HttpClient.refuseForwardedFor(headers);
     return { ...this.defaultHeaders, ...headers };
   }
 
-  /** Refuses any spelling of `X-Forwarded-For`; only the `forwardedFor` config field sets it. */
+  /**
+   * Refuses any spelling of `X-Forwarded-For` or `X-Ulu-Access-Token`; only the `forwardedFor`
+   * and `accessToken` config fields set them. (The name is kept from 0.24.0, when it guarded
+   * `X-Forwarded-For` alone.)
+   */
   private static refuseForwardedFor(headers: Record<string, string> | undefined): void {
     if (!headers) return;
     for (const name of Object.keys(headers)) {
-      if (name.toLowerCase() === 'x-forwarded-for') {
+      const lower = name.toLowerCase();
+      if (lower === 'x-forwarded-for') {
         throw new ClientRefusedError(
           'X-Forwarded-For cannot be set as a header; use the client\'s forwardedFor option'
         );
       }
+      if (lower === 'x-ulu-access-token') {
+        throw new ClientRefusedError(
+          'X-Ulu-Access-Token cannot be set as a header; use the client\'s accessToken option'
+        );
+      }
+    }
+  }
+
+  /**
+   * Sets `Authorization` from the strategy and, while that strategy is a service credential,
+   * `X-Ulu-Access-Token`. Tying the token to the strategy type means a `setAuthStrategy` swap to
+   * any other credential stops sending it, so a user's access token never rides beside an API key
+   * or session.
+   */
+  private applyAuthHeaders(headers: Record<string, string>): void {
+    if (!this.authStrategy) return;
+    headers['Authorization'] = this.authStrategy.getAuthorizationHeader();
+    if (this.accessToken !== null && this.authStrategy.getType() === 'service_credential') {
+      headers['X-Ulu-Access-Token'] = this.accessToken;
+    }
+  }
+
+  /** `uloa_` + at least `MIN_DELEGATED_CREDENTIAL_BODY_LENGTH` base64url characters. */
+  private static validateAccessToken(token: string): void {
+    const minLength = ACCESS_TOKEN_PREFIX.length + MIN_DELEGATED_CREDENTIAL_BODY_LENGTH;
+    if (
+      typeof token !== 'string' ||
+      !token.startsWith(ACCESS_TOKEN_PREFIX) ||
+      token.length < minLength ||
+      !/^[A-Za-z0-9_-]+$/.test(token)
+    ) {
+      throw new ClientRefusedError(
+        `Invalid accessToken: expected ${ACCESS_TOKEN_PREFIX} followed by at least ${MIN_DELEGATED_CREDENTIAL_BODY_LENGTH} base64url characters`,
+        { field: 'accessToken' }
+      );
     }
   }
 

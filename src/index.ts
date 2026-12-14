@@ -2,6 +2,7 @@
 export { HttpClient, type HttpClientConfig, type RequestStreamOptions, type RequestOptions } from './http/http-client.js';
 export {
   ApiKeyAuth,
+  ServiceCredentialAuth,
   JwtSessionAuth,
   createAuthStrategy,
   type AuthStrategy,
@@ -80,6 +81,9 @@ export {
   JITTER_MAX,
   API_KEY_PREFIX,
   MIN_API_KEY_LENGTH,
+  SERVICE_CREDENTIAL_PREFIX,
+  ACCESS_TOKEN_PREFIX,
+  MIN_DELEGATED_CREDENTIAL_BODY_LENGTH,
   CONFIG_PATHS,
   HTTP_STATUS,
   ERROR_CODES,

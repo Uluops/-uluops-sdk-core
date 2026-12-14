@@ -143,6 +143,7 @@ const client = new HttpClient({
   sessionToken: 'jwt-token',               // Existing session token
   email: 'user@example.com',               // Email for login
   password: 'password',                    // Password for login
+  serviceCredential: 'ulsvc_...',          // Remote MCP host only; exclusive with the four above
 
   // Optional
   authBaseUrl: 'https://auth.example.com', // Separate auth endpoint URL
@@ -151,6 +152,7 @@ const client = new HttpClient({
   debug: false,                            // Enable debug logging
   defaultHeaders: { 'X-Custom': 'value' }, // Extra default headers
   forwardedFor: '203.0.113.9',             // End user's IPv4, sent as X-Forwarded-For (servers acting for a user)
+  accessToken: 'uloa_...',                 // Delegated user's token, sent as X-Ulu-Access-Token; needs serviceCredential
   onTokenRefresh: (token) => { /* ... */ },// Token refresh callback
   onRateLimitApproaching: (info) => {      // Fires when remaining < threshold
     console.warn(`${info.remaining}/${info.limit} remaining`);
@@ -165,13 +167,13 @@ const client = new HttpClient({
 });
 ```
 
-`X-Forwarded-For` can only be set through `forwardedFor`. The client refuses it in `defaultHeaders` and in every
-per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment (encoded or not) or that URL parsing would change
+`X-Forwarded-For` can only be set through `forwardedFor`, and `X-Ulu-Access-Token` only through `accessToken`. The
+client refuses either in `defaultHeaders` and in every per-request `headers` (any spelling), and refuses an endpoint whose path holds a `.` or `..` segment (encoded or not) or that URL parsing would change
 (tab, newline, edge spaces, raw `\`, malformed escapes). All throw `ClientRefusedError` before anything is sent. So does
 any invalid configuration at construction: a `baseUrl` that is not an absolute URL, carries `user:pass@`, or uses HTTP for a
 host that is not loopback or an RFC1918 IPv4 literal; a malformed `defaultHeaders` name or value; a `forwardedFor` that
-is not dotted-quad IPv4; a `timeout` that is not greater than 0 and at most `MAX_TIMEOUT_MS` (2^31-1, Node's timer limit);
-and missing or malformed credentials.
+is not dotted-quad IPv4; an `accessToken` that is malformed or set without `serviceCredential`; a `timeout` that is not greater than 0 and at most `MAX_TIMEOUT_MS` (2^31-1, Node's timer limit);
+and missing or malformed credentials, or `serviceCredential` combined with any other credential.
 
 #### Request Methods
 
@@ -266,7 +268,7 @@ const client = new HttpClient({
 
 | Event `type` | Fires when | Payload fields (beyond `type`, `timestamp`, `message`) |
 |--------------|-----------|--------------------------------------------------------|
-| `auth_failure` | A sent credential is rejected with 401 | `authType`, `statusCode`, `requestId?` |
+| `auth_failure` | A sent credential is rejected with 401 | `authType` (`'api_key'`, `'session'` or `'service_credential'`), `statusCode`, `requestId?` |
 | `redirect_rejected` | The configured origin returns a 3xx the SDK refuses to follow | `baseUrl` |
 | `token_refresh_failed` | A session token refresh (re-login) is rejected | `authType` (`'session'`) |
 | `auth_strategy_replaced` | The live credential is swapped via `setAuthStrategy` | `previousType`, `newType` |
@@ -277,7 +279,8 @@ Reporting only: the SDK takes no action on an event. A handler that throws is ca
 
 ### Authentication
 
-Three authentication strategies, resolved via priority chain.
+Three user-credential strategies, resolved via priority chain, plus the service credential, which is selected only
+by its own field.
 
 #### API Key (Recommended)
 
@@ -314,12 +317,36 @@ auth.getSessionToken();  // 'jwt-token-here'
 auth.getExpiresAt();     // Date
 ```
 
+#### Service Credential
+
+For the remote MCP host only: its `ulsvc_` credential, sent beside a delegated user's `uloa_` access token. It is
+chosen only by the explicit `serviceCredential` field, never by a value's prefix, and `ApiKeyAuth` refuses `ulsvc_`.
+It never refreshes, so a 401 surfaces at once. Combining it with `apiKey`, `sessionToken`, `email` or `password`
+throws rather than picking one.
+
+```typescript
+import { HttpClient } from '@uluops/sdk-core/http';
+
+const client = new HttpClient({
+  baseUrl: 'http://127.0.0.1:3100/api/v1',
+  sdkName: 'mcp-host', sdkVersion: '1.0.0', loggerPrefix: '[mcp-host]',
+  serviceCredential: 'ulsvc_...',   // Authorization: Bearer ulsvc_...
+  accessToken: 'uloa_...',          // X-Ulu-Access-Token (omit for GET /auth/service-check)
+});
+client.getAuthStrategy()?.getType(); // 'service_credential'
+```
+
+Both values are the prefix plus at least 16 base64url characters, the width `sanitizeString` redacts. The access token
+is sent only while the strategy is the service credential: `skipAuth` drops it, and so does a `setAuthStrategy` swap to
+any other credential.
+
 #### Strategy Factory
 
 ```typescript
 import { createAuthStrategy } from '@uluops/sdk-core/http';
 
-// Priority: apiKey > sessionToken > email/password
+// Priority: apiKey > sessionToken > email/password.
+// serviceCredential is outside the chain: alone it selects ServiceCredentialAuth; with any other credential it throws.
 const strategy = createAuthStrategy({
   apiKey: 'ulr_...',
 });
@@ -493,6 +520,9 @@ import {
   JITTER_MIN,            // 0.1 (10% of delay)
   JITTER_MAX,            // 0.2 (20% of delay)
   API_KEY_PREFIX,        // 'ulr_'
+  SERVICE_CREDENTIAL_PREFIX,             // 'ulsvc_'
+  ACCESS_TOKEN_PREFIX,                   // 'uloa_'
+  MIN_DELEGATED_CREDENTIAL_BODY_LENGTH,  // 16
   HTTP_STATUS,           // { OK: 200, CREATED: 201, ... }
   ERROR_CODES,           // { NOT_FOUND: 'NOT_FOUND', ... }
   RETRYABLE_STATUS_CODES,// Set(502, 503, 504, 429)

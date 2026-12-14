@@ -45,8 +45,12 @@ export type SecurityEventType =
   | 'token_refresh_failed'
   | 'auth_strategy_replaced';
 
-/** Concrete credential kinds a strategy can hold (excludes the `none` sentinel). */
-export type ConcreteAuthType = 'api_key' | 'session';
+/**
+ * Concrete credential kinds a strategy can hold (excludes the `none` sentinel).
+ * `service_credential` was added in 0.25.0 (`ServiceCredentialAuth`); an exhaustive `switch`
+ * over this union needs a case for it.
+ */
+export type ConcreteAuthType = 'api_key' | 'session' | 'service_credential';
 /** Credential kind an event pertains to. `none` = no auth strategy configured. */
 export type AuthType = ConcreteAuthType | 'none';
 

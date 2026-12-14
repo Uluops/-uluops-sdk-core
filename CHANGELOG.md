@@ -4,6 +4,20 @@ All notable changes to `@uluops/sdk-core` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-14
+
+### Added
+
+- **`ServiceCredentialAuth` and the `serviceCredential` field** (mcp-uluops-ai P1a-1, spec §6.2, R1). The remote MCP host calls the APIs as `Authorization: Bearer ulsvc_…`. The strategy is selected only by the explicit `serviceCredential` field on `AuthConfig` / `HttpClientConfig`, never by a value's prefix: `ApiKeyAuth` still refuses `ulsvc_`, so a service credential pasted where an API key belongs is refused, not sent. `canRefresh()` returns false, as `ApiKeyAuth`'s does, so a 401 surfaces at once with an `auth_failure` event and no re-login (a rotated or revoked credential has no re-login that could recover it). Format: `ulsvc_` + at least 16 base64url characters.
+- **`accessToken` on `HttpClientConfig`**, sent as `X-Ulu-Access-Token`: the delegated user's `uloa_` token, which the APIs accept only beside the service credential. It requires `serviceCredential` (alone it throws at construction) and is sent only while the strategy is the service credential, so `skipAuth` drops it and a `setAuthStrategy` swap to any other credential stops it. `serviceCredential` without `accessToken` is valid: it is the shape `GET /auth/service-check` takes. Format: `uloa_` + at least 16 base64url characters; a refusal never echoes the value.
+- **`SERVICE_CREDENTIAL_PREFIX`, `ACCESS_TOKEN_PREFIX`, `MIN_DELEGATED_CREDENTIAL_BODY_LENGTH`** (16, the width `sanitizeString` redacts, so any value the SDK accepts is one it redacts).
+
+### Changed
+
+- **`ConcreteAuthType` (and so `AuthType`) gains `'service_credential'`.** Type-level breaking for a consumer with an exhaustive `switch` over it, or one that narrows `getType()` to `'api_key' | 'session'`: ops-sdk's and registry-sdk's `getAuthType()` declare exactly that return type and need widening when they take this version. Runtime values for existing credentials are unchanged.
+- **`serviceCredential` combined with `apiKey`, `sessionToken`, `email` or `password` throws** `ClientRefusedError` in `createAuthStrategy` and `HttpClient`. The user-credential priority chain (`apiKey > sessionToken > email/password`) is unchanged; the service credential sits outside it because a config naming both a delegation credential and a user credential has no single meaning. An empty `serviceCredential: ''` is refused, not read as "no credentials".
+- **A caller-supplied `X-Ulu-Access-Token` is refused**, in any letter case, in `defaultHeaders` at construction and in per-request `headers` on `request`, `requestRaw`, `requestBinary` and `requestStream`, through the same check as `X-Forwarded-For` (spec §6.2: "The same rule applies to `X-Ulu-Access-Token`"; 0.24.0 refused `X-Forwarded-For` only). Breaking for any caller that set the header by hand; `accessToken` replaces it.
+
 ## [0.24.0] — 2026-12-13
 
 ### Added
